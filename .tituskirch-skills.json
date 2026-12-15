@@ -57,16 +57,7 @@
     "branch": "branch:dev",
     "parallel": false,
     "labels": {
-      "ready": "ai: ready",
-      "working": "ai: working",
-      "reviewRequested": "ai: review requested",
-      "reviewing": "ai: reviewing",
-      "changesRequested": "ai: changes requested",
-      "needsHuman": "ai: needs human",
-      "done": "ai: done",
-      "blocked": "ai: blocked",
-      "repo": false,
-      "needsTriage": "needs triage"
+      "repo": false
     },
     "review": {
       "maxRounds": 3
