@@ -1,34 +1,27 @@
 {
   "$schema": "https://www.schemastore.org/package.json",
-  "name": "scaffold",
-  "version": "0.6.0",
+  "name": "zunder",
+  "version": "0.0.0",
   "private": true,
-  "description": "Language-agnostic baseline template for new kirchDev repositories.",
+  "description": "Rust framework for building kirchDev command-line tools: CLI, output, config, MCP, self-update and packaging in one place.",
   "keywords": [
-    "commitlint",
-    "conventional-commits",
-    "dependabot",
-    "github-template",
-    "husky",
+    "cli",
+    "cli-framework",
+    "developer-tools",
     "kirchdev",
-    "nodejs",
-    "oxfmt",
-    "oxlint",
-    "pnpm",
-    "release-please",
-    "scaffold",
-    "template",
-    "typescript"
+    "mcp",
+    "rust",
+    "self-update"
   ],
-  "homepage": "https://github.com/TitusKirch/scaffold#readme",
+  "homepage": "https://github.com/kirchDev/zunder#readme",
   "bugs": {
-    "url": "https://github.com/TitusKirch/scaffold/issues"
+    "url": "https://github.com/kirchDev/zunder/issues"
   },
   "license": "MIT",
   "author": "Titus Kirch <titus.kirch@kirch.dev>",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/TitusKirch/scaffold.git"
+    "url": "git+https://github.com/kirchDev/zunder.git"
   },
   "type": "module",
   "scripts": {
