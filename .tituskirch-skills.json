@@ -13,6 +13,59 @@
       "login": "dependabot[bot]"
     }
   ],
+  "syncTemplate": {
+    "tag": "v0.6.0",
+    "deviations": [
+      {
+        "item": "release-please-config.json",
+        "verdict": "keep",
+        "reason": "zunder releases with bumpthis, not release-please (owner decision 2026-12-15)",
+        "revision": "v0.6.0"
+      },
+      {
+        "item": ".release-please-manifest.json",
+        "verdict": "keep",
+        "reason": "zunder releases with bumpthis, not release-please (owner decision 2026-12-15)",
+        "revision": "v0.6.0"
+      },
+      {
+        "item": ".github/workflows/release-please.yml",
+        "verdict": "keep",
+        "reason": "zunder releases with bumpthis, not release-please (owner decision 2026-12-15)",
+        "revision": "v0.6.0"
+      },
+      {
+        "item": "CHANGELOG.md",
+        "verdict": "keep",
+        "reason": "bumpthis writes zunder's own changelog; the template's release history does not belong here",
+        "revision": "v0.6.0"
+      },
+      {
+        "item": "docs/1.concepts/index.md",
+        "verdict": "keep",
+        "reason": "zunder's own docs replace the template's concept pages; the rationale pages live under docs/2.contributing/",
+        "revision": "v0.6.0"
+      },
+      {
+        "item": "docs/1.concepts/1.permission-policy.md",
+        "verdict": "keep",
+        "reason": "zunder's own docs replace the template's concept pages; the rationale pages live under docs/2.contributing/",
+        "revision": "v0.6.0"
+      },
+      {
+        "item": "docs/1.concepts/2.branching-model.md",
+        "verdict": "keep",
+        "reason": "zunder's own docs replace the template's concept pages; the rationale pages live under docs/2.contributing/",
+        "revision": "v0.6.0"
+      },
+      {
+        "item": "docs/1.concepts/3.workflow-stubs.md",
+        "verdict": "keep",
+        "reason": "zunder's own docs replace the template's concept pages; the rationale pages live under docs/2.contributing/",
+        "revision": "v0.6.0"
+      }
+    ]
+  },
   "commit": {
     "language": "en",
     "scopes": "auto"
