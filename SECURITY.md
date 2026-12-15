@@ -2,28 +2,29 @@
 
 ## Scope
 
-`scaffold` is a **template repository** — it contains configuration files, GitHub workflows, and meta documents that are copied into new repositories. It is not a runtime package and has no users in the traditional sense.
+`zunder` is a Rust framework for kirchDev command-line tools, together with its `zunder` developer CLI. Its code runs inside every tool built on it, so a flaw here reaches all of them: self-update, verified downloads, the MCP server, the install script and the generated packaging are the most sensitive parts.
 
-The supported "version" is always the **tip of `main`**. There are no historical branches to back-port fixes to; downstream repositories should re-pull the relevant file(s) from `main` if a vulnerability is discovered in the shipped templates.
+Until the first release, the supported version is the **tip of `main`**. After it, security fixes go into the **latest release**; there are no maintenance branches.
 
 ## Reporting a Vulnerability
 
 **Please do not file a public GitHub issue for security problems.**
 
-In the context of this template, a "vulnerability" typically means:
+A "vulnerability" here typically means:
 
-- An insecure default in a shipped workflow (e.g. overly broad `permissions`).
-- A misconfigured Action that could leak secrets.
-- A dependency in `package.json` that introduces a known CVE.
+- A way to make an update, download or install accept an unverified or substituted artifact.
+- Code execution, path traversal or secret disclosure through configuration, MCP requests or generated files.
+- An insecure default in a workflow (e.g. overly broad `permissions`) or a misconfigured Action that could leak secrets.
+- A dependency that introduces a known CVE.
 
 Use one of the following private channels:
 
-1. **GitHub Private Vulnerability Reporting** (preferred): open a private advisory at <https://github.com/TitusKirch/scaffold/security/advisories/new>.
+1. **GitHub Private Vulnerability Reporting** (preferred): open a private advisory at <https://github.com/kirchDev/zunder/security/advisories/new>.
 2. **Email**: [titus.kirch@kirch.dev](mailto:titus.kirch@kirch.dev). PGP available on request.
 
 Please include:
 
-- A description of the vulnerability and its impact on downstream repositories.
+- A description of the vulnerability and its impact on tools built with zunder.
 - Steps to reproduce.
 - Any suggested fix, if you have one.
 

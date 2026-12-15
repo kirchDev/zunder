@@ -1,12 +1,12 @@
-# Contributing to scaffold
+# Contributing to zunder
 
 This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). By participating, you agree to uphold it.
 
 ## Reporting issues
 
 - **Questions, ideas, possible bugs**: the [Discord forum](https://discord.kirch.dev/).
-- **Confirmed bugs**: a [Bug report](https://github.com/TitusKirch/scaffold/issues/new?template=bug_report.yml), with a minimal reproduction.
-- **Features**: a [Feature request](https://github.com/TitusKirch/scaffold/issues/new?template=feature_request.yml).
+- **Confirmed bugs**: a [Bug report](https://github.com/kirchDev/zunder/issues/new?template=bug_report.yml), with a minimal reproduction.
+- **Features**: a [Feature request](https://github.com/kirchDev/zunder/issues/new?template=feature_request.yml).
 - **Security vulnerabilities**: **never** a public issue — follow [SECURITY.md](SECURITY.md).
 
 ## Development setup
@@ -21,6 +21,10 @@ Requires Node **24+** and pnpm **12**. After cloning, `pnpm install` wires the h
 4. Changing a default? Update the README, this file or the comment beside it.
 
 Husky lints and formats staged files on commit; if a hook fails, fix it and commit again — **no `--no-verify`** unless explicitly asked.
+
+## Releases
+
+Releases are cut by [bumpthis](https://bumpthis.dev) from `main`: after each push to `main` it refreshes a managed release PR, and merging that PR tags the version and publishes the GitHub release. The details are in [docs/2.contributing/2.releases.md](docs/2.contributing/2.releases.md).
 
 ## AI agents
 
