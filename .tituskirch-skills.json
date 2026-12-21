@@ -1,6 +1,5 @@
 {
   "$schema": "https://raw.githubusercontent.com/TitusKirch/skills/main/tituskirch-skills.schema.json",
-  "forge": "github",
   "language": "en",
   "verify": "pnpm check",
   "trustedBots": [
@@ -101,14 +100,14 @@
     }
   },
   "docs": {
-    "preset": "package",
     "render": "duxt"
   },
   "work": {
     "tracker": "github",
-    "cap": 10,
-    "branch": "branch:dev",
-    "parallel": false,
+    "cap": 12,
+    "branch": "worktree",
+    "parallel": true,
+    "concurrency": 12,
     "labels": {
       "repo": false
     },
@@ -140,8 +139,7 @@
       "work": {
         "concurrency": 8,
         "branch": "worktree",
-        "parallel": true,
-        "queueBranch": true
+        "parallel": true
       }
     }
   }
