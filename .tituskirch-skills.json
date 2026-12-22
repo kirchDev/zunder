@@ -134,13 +134,6 @@
         "branch": "worktree",
         "parallel": true
       }
-    },
-    "parallel-worktree-queue": {
-      "work": {
-        "concurrency": 8,
-        "branch": "worktree",
-        "parallel": true
-      }
     }
   }
 }

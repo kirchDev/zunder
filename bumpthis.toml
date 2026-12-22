@@ -1,4 +1,4 @@
-#:schema https://github.com/kirchDev/bumpthis/releases/download/bumpthis-v0.6.8/bumpthis.schema.json
+#:schema https://github.com/kirchDev/bumpthis/releases/download/bumpthis-v0.10.0/bumpthis.schema.json
 
 # zunder releases as one component from the repository root. The tag is a
 # published contract: v{version}, as in forgemap and gitignore-sync.
