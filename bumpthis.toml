@@ -1,0 +1,9 @@
+#:schema https://github.com/kirchDev/bumpthis/releases/download/bumpthis-v0.10.0/bumpthis.schema.json
+
+# zunder releases as one component from the repository root. The tag is a
+# published contract: v{version}, as in forgemap and gitignore-sync.
+tag-template = "v{version}"
+changelog-commit-links = true
+# A release is public as soon as its tag exists. No moving v<major> tag.
+draft = false
+major-tag = false

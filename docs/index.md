@@ -1,14 +1,30 @@
 ---
-title: Documentation
-description: Why the scaffold meta layer is built the way it is — the reasoning its files and AGENTS.md leave out.
+title: 'zunder documentation'
+description: 'zunder is the planned Rust framework that every kirchDev command-line tool is built on: what it covers, how it is laid out and in which order it gets built.'
 icon: lucide:book-open-text
 ---
 
-The rules live in [`AGENTS.md`](https://github.com/TitusKirch/scaffold/blob/main/AGENTS.md)
-and in the files themselves; setting a new repo up is the
-[README](https://github.com/TitusKirch/scaffold#readme)'s job. These pages hold
-what neither can state: why each default is set the way it is, and what was
-rejected along the way.
+::callout{type="info" title="Status: planned"}
+zunder has no code yet. These pages describe the plan, not a release.
+::
+
+zunder is a Rust framework for building kirchDev command-line tools the same way.
+A tool built on zunder supplies its commands, its domain logic, its configuration
+schema and the MCP tools it exposes. zunder supplies everything else: argument
+parsing, output and exit codes, color, configuration loading and the MCP server.
+It also owns self-update, update notices and the packaging for npm, the install
+script, Homebrew and cargo-binstall.
+
+forgemap, bumpthis and gitignore-sync each solve those problems today, each in
+its own way. zunder takes the best of the three into one base, and the tools move
+onto it one at a time.
+
+## Sections
 
 ::page-cards
 ::
+
+- **[Concepts](/concepts/architecture)**: how zunder is split between the
+  framework and the tools built on it, and the order in which it gets built.
+- **[Contributing](/contributing/development)**: how to work in this repository,
+  how zunder is released, and the reasoning behind its meta layer.
