@@ -19,9 +19,9 @@ zunder is the Rust framework kirchDev command-line tools are built on. The Node 
 
 ## Workflows and releases
 
-- **Never paste a workflow body into `.github/workflows/`.** CI, CodeQL, the promotion PR and the queue workflows call bodies in `kirchDev/workflows`, pinned by commit SHA with the version as a trailing comment. `release.yml` is the one local workflow.
+- **Never paste a workflow body into `.github/workflows/`.** CI, CodeQL and the promotion PR call bodies in `kirchDev/workflows`, `release.yml` calls the one in `kirchDev/bumpthis`, all pinned by commit SHA with the version as a trailing comment.
 - **Leave `package.json` `version` and `CHANGELOG.md` to the managed release PR.** bumpthis (`bumpthis.toml`) opens it on `bumpthis/release/main` after each push to `main`; merging it tags `v{version}` and publishes the GitHub release.
-- **Bump the bumpthis Action SHA and its `version:` input together** in `release.yml` — the SHA pins the installer, `version` pins the CLI, and both must name the same `bumpthis-v*` release.
+- **Bump the workflow SHA and its `cli-tag` input together** in `release.yml` — the SHA pins the workflow, `cli-tag` pins the CLI, and both must name the same `bumpthis-v*` release.
 
 ## Branching
 
