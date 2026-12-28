@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 serde = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
+struson = "0.8"
 tempfile = "3"
 
 [dev-dependencies]

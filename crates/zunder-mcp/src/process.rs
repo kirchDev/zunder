@@ -8,7 +8,7 @@ use std::{
     time::Duration,
 };
 
-const MAX_OUTPUT: u64 = 32 << 20;
+const MAX_READ_OUTPUT: u64 = 32 << 20;
 
 pub(crate) struct Process {
     child: Child,
@@ -36,44 +36,32 @@ impl Process {
     }
 
     pub fn finish(
-        self,
+        &mut self,
         effect: Effect,
         cancelled: &AtomicBool,
-    ) -> io::Result<(Option<i32>, Vec<u8>)> {
+    ) -> io::Result<(Option<i32>, io::Take<&mut File>)> {
         let start = std::time::Instant::now();
         self.wait(effect, cancelled, || start.elapsed())
     }
 
     fn wait(
-        mut self,
+        &mut self,
         effect: Effect,
         cancelled: &AtomicBool,
         mut elapsed: impl FnMut() -> Duration,
-    ) -> io::Result<(Option<i32>, Vec<u8>)> {
+    ) -> io::Result<(Option<i32>, io::Take<&mut File>)> {
         let change = matches!(effect, Effect::Change { .. });
         let limit = Duration::from_secs(if change { 3600 } else { 300 });
         loop {
             let status = self.child.try_wait()?;
-            if !change
-                && self
-                    .stdout
-                    .metadata()?
-                    .len()
-                    .saturating_add(self.stderr.metadata()?.len())
-                    > MAX_OUTPUT
+            let stdout_len = self.stdout.metadata()?.len();
+            if !change && stdout_len.saturating_add(self.stderr.metadata()?.len()) > MAX_READ_OUTPUT
             {
                 return Err(io::ErrorKind::FileTooLarge.into());
             }
             if let Some(status) = status {
                 self.stdout.rewind()?;
-                let mut bytes = Vec::new();
-                (&self.stdout)
-                    .take(MAX_OUTPUT + 1)
-                    .read_to_end(&mut bytes)?;
-                if bytes.len() as u64 > MAX_OUTPUT {
-                    return Err(io::ErrorKind::FileTooLarge.into());
-                }
-                return Ok((status.code(), bytes));
+                return Ok((status.code(), (&mut self.stdout).take(stdout_len)));
             }
             if effect == Effect::Local && cancelled.load(Ordering::Relaxed) {
                 return Err(io::ErrorKind::Interrupted.into());
@@ -113,7 +101,7 @@ mod tests {
             open_world: false,
         };
         for (effect, seconds) in [(Effect::Local, 300), (Effect::Remote, 300), (change, 3600)] {
-            let child = Process::spawn(&[
+            let mut child = Process::spawn(&[
                 "--ignored".into(),
                 "--exact".into(),
                 "process::tests::waiting_child".into(),

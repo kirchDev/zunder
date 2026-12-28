@@ -152,6 +152,13 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
         }
         return Outcome::Success(String::new());
     }
+    if input == "duplicate-tail" {
+        print!(
+            r#"{{"command":"inspect","data":{{"k":"{}","\u006b":1}},"ok":true,"schemaVersion":1}}"#,
+            "x".repeat(65536)
+        );
+        return Outcome::Success(String::new());
+    }
     let raw = match input.as_str() {
         "empty" => Some(""),
         "partial" => Some("{"),
@@ -173,9 +180,10 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
         return Outcome::Success(text.into());
     }
     let status = match input.as_str() {
+        "report" | "padded" if check => 1,
         "finding" => 1,
         "error" | "large-error" => 2,
-        "abort" => 130,
+        "abort" | "large-abort" => 130,
         _ => 0,
     };
     let mut data = json!({
@@ -200,6 +208,11 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
     if input == "large" {
         data["value"] = json!("🙂".repeat(9000));
     }
+    if input == "report" {
+        let empty = br#"{"command":"inspect","data":{"report":""},"ok":true,"schemaVersion":1}"#;
+        let size = count.unwrap() as usize - empty.len() - 1;
+        data = json!({"report":"x".repeat(size)});
+    }
     let result = if status >= 2 {
         reporter
             .log(
@@ -207,8 +220,8 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
                 "failure: synthetic-private-stderr",
             )
             .unwrap();
-        let message = if input == "large-error" {
-            "\"".repeat(25000)
+        let message = if matches!(input.as_str(), "large-error" | "large-abort") {
+            "\"".repeat(65536)
         } else {
             "Unavailable".into()
         };
@@ -238,6 +251,15 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
             |_, _| unreachable!(),
         )
         .unwrap();
+    if input == "report" {
+        assert_eq!(document.len() as u64, count.unwrap());
+    }
+    if input == "padded" || input == "bad-tail" {
+        document.resize(count.unwrap() as usize, b' ');
+        if input == "bad-tail" {
+            document.push(b'{');
+        }
+    }
     if input == "numbers" {
         fs::write("original.json", &document).unwrap();
     }
@@ -465,10 +487,11 @@ fn outcomes() {
         assert_eq!(result["isError"], true, "{input}");
         assert!(result.get("structuredContent").is_none());
     }
-    for input in ["large", "large-error"] {
+    for (input, status) in [("large", 0), ("large-error", 2), ("large-abort", 130)] {
         let result = call(input);
         assert!(result.to_string().len() <= 48 * 1024);
-        assert_eq!(result["isError"], input == "large-error");
+        assert_eq!(result["isError"], status >= 2);
+        assert_eq!(result["_meta"]["exitCode"], status);
         assert!(result.get("structuredContent").is_none());
         assert!(
             result["content"][0]["text"]
@@ -767,6 +790,49 @@ fn numeric_round_trip() {
     assert_eq!(result["structuredContent"].to_string(), expected);
 }
 
+fn oversized_changes() {
+    let mut c = Client::scheduled();
+    let limit = 32 << 20;
+    let mut starts = 0;
+    let mut call = |input: &str, count: u64, finding: bool| {
+        let args = json!({"input":input,"count":count,"check":finding});
+        let mut reply = c.request("tools/call", json!({"name":"change","arguments":args}));
+        starts += 1;
+        assert_eq!(c.starts(), starts);
+        reply["result"].take()
+    };
+    for finding in [false, true] {
+        for size in [limit, limit + 1] {
+            let result = call("report", size, finding);
+            assert_eq!(result["isError"], false, "{size} bytes, finding={finding}");
+            assert_eq!(result["_meta"]["exitCode"], u8::from(finding));
+            assert!(result.get("structuredContent").is_none());
+            assert!(
+                result["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("incomplete")
+            );
+            assert!(result.to_string().len() <= 48 * 1024);
+        }
+        let padded = call("padded", limit + 1, finding);
+        assert_eq!(padded["isError"], false);
+        assert_eq!(padded["_meta"]["exitCode"], u8::from(finding));
+        let text = padded["content"][0]["text"].as_str().unwrap();
+        assert_eq!(padded["structuredContent"]["data"]["input"], "padded");
+        assert_eq!(
+            serde_json::from_str::<Value>(text).unwrap(),
+            padded["structuredContent"]
+        );
+    }
+    let bad = call("bad-tail", limit, false);
+    assert_eq!(bad["isError"], true);
+    assert_eq!(bad["_meta"]["exitCode"], 0);
+    assert!(bad.get("structuredContent").is_none());
+    assert_eq!(call("duplicate-tail", 1, false)["isError"], true);
+    assert_eq!(call("again", 1, false)["isError"], false);
+}
+
 fn presentation_boundary() {
     let mut c = Client::new();
     c.request("initialize", json!({"protocolVersion":"2025-11-25"}));
@@ -840,6 +906,7 @@ fn main() -> ExitCode {
         }
         Some("inspect" | "range" | "private") => child(),
         _ => {
+            oversized_changes();
             optional_positionals();
             for action in ["cancel", "eof", "fail"] {
                 stalled_output(action);

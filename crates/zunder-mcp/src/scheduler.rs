@@ -189,8 +189,12 @@ impl<W: Write + Send> Scheduler<W> {
                 cancelled: cancelled.clone(),
             });
             drop(state);
-            let result = match child.and_then(|child| child.finish(call.effect, &cancelled)) {
-                Ok((status, bytes)) => server.report(status, &bytes, call.modern),
+            let result = child.and_then(|mut child| {
+                let (status, stdout) = child.finish(call.effect, &cancelled)?;
+                Ok(server.report(status, stdout, call.modern))
+            });
+            let result = match result {
+                Ok(report) => report,
                 Err(err) if err.kind() == io::ErrorKind::FileTooLarge => {
                     failure("Output too large. The command may have had effects.")
                 }
