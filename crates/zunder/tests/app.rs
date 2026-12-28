@@ -384,3 +384,30 @@ fn flag_collisions_include_propagated_version() {
         "-V",
     );
 }
+
+#[test]
+fn separator_forwards_registered_names_as_external_data() {
+    use std::ffi::OsString;
+    #[derive(Subcommand)]
+    enum Forward {
+        #[command(alias = "r")]
+        Read,
+        #[command(external_subcommand)]
+        Other(Vec<OsString>),
+    }
+    for name in ["plugin", "info", "read", "r"] {
+        let app = App::new("demo", "1.0", |command: Forward, globals| {
+            let Forward::Other(args) = command else {
+                panic!("unexpected domain command");
+            };
+            assert_eq!(args, [name, "--quiet"]);
+            assert!(!globals.quiet);
+            Outcome::Success("forwarded".into())
+        })
+        .builtin(zunder::Builtin::Info, |_, _| panic!("unexpected built-in"));
+        assert_eq!(
+            capture(app, &["demo", "--", name, "--quiet"]),
+            (ExitCode::SUCCESS, "forwarded".into(), String::new())
+        );
+    }
+}

@@ -53,7 +53,6 @@ pub(crate) fn install(command: Command, flags: &[Arg]) -> Command {
 impl Globals {
     pub(crate) fn resolve(
         mut level: &ArgMatches,
-        mut command: &Command,
         extra: &[(&str, &str)],
     ) -> Result<Self, clap::Error> {
         let mut selected = None;
@@ -85,14 +84,9 @@ impl Globals {
                 .verbose
                 .saturating_add(level.get_count("zunder.verbose"));
             settings.no_input |= level.get_count("zunder.no-input") > 0;
-            let Some((name, child)) = level.subcommand() else {
+            let Some((name, child)) = crate::registered_subcommand(level) else {
                 break;
             };
-            // External subcommands own the remaining OS strings, including flag-like values.
-            let Some(next) = command.find_subcommand(name) else {
-                break;
-            };
-            command = next;
             path.push(name);
             level = child;
         }

@@ -2,7 +2,7 @@
 
 use std::{ffi::OsString, io::Write, process::ExitCode};
 
-use clap::{Command, Subcommand};
+use clap::{ArgMatches, Command, Subcommand};
 
 /// Completed results go to stdout. Errors and handled aborts go to stderr.
 /// Payloads are written verbatim, including any final newline.
@@ -126,9 +126,10 @@ impl<'a, C: Subcommand> App<'a, C> {
                 if let Some(handler) = bare {
                     return Ok(handler());
                 }
-                let globals = Globals::resolve(&matches, &self.command, &self.formats)?;
+                let globals = Globals::resolve(&matches, &self.formats)?;
+                let selected = registered_subcommand(&matches).map(|(name, _)| name);
                 for (name, handler) in self.builtins {
-                    if matches.subcommand_name() == Some(name) {
+                    if selected == Some(name) {
                         return Ok(handler(&self.command, &globals));
                     }
                 }
@@ -147,6 +148,14 @@ impl<'a, C: Subcommand> App<'a, C> {
             })
             .render(stdout, stderr)
     }
+}
+
+// Like clap derive, use the empty argument ID to distinguish external data
+// even when the name after `--` matches a registered command.
+fn registered_subcommand(matches: &ArgMatches) -> Option<(&str, &ArgMatches)> {
+    matches
+        .subcommand()
+        .filter(|(_, child)| !child.contains_id(""))
 }
 
 // clap's debug assertions do not protect optimized binaries.
