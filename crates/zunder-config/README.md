@@ -15,10 +15,11 @@ isolated lookup. Without this call the loader reads no environment variables.
 `load` selects the flag path, the environment path, the first directory
 with a recognized file walking up through the nearest `.git` marker, or the
 tool directory under `XDG_CONFIG_HOME` (falling back to `$HOME/.config`).
-Outside a repository the walk reaches the filesystem root. Only a fixed
-tool compatibility rule can extend it above a repository. Ambiguous
-directories and bad selections fail. Missing implicit configuration uses
-the validated empty document. `validate` requires a file.
+The walk starts at the resolved working directory, so symlinks preserve
+the repository boundary. Outside a repository it reaches the filesystem
+root. Only a fixed tool compatibility rule can extend the walk above a
+repository. Ambiguous directories and bad selections fail. Missing implicit
+configuration uses the validated empty document. `validate` requires a file.
 
 `Loaded::origins` maps each effective leaf path to its source, file and
 tool-assessed trust. Sequence indices are decimal path segments. A value

@@ -31,9 +31,10 @@ fn explicit_selection_tracks_supplied_and_defaulted_values_separately() {
 #[test]
 fn selects_one_file_in_precedence_order_without_merging() {
     let dir = tempdir().unwrap();
-    let repo = dir.path().join("repo");
+    let base = dir.path().canonicalize().unwrap();
+    let repo = base.join("repo");
     let cwd = repo.join("near/work");
-    let xdg = dir.path().join("xdg");
+    let xdg = base.join("xdg");
     fs::create_dir_all(&cwd).unwrap();
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(xdg.join("sample")).unwrap();
@@ -117,8 +118,18 @@ fn stops_at_worktree_marker_unless_tool_declares_compatibility() {
     let compat = Loader::<Compat>::new(&cwd).load(None).unwrap();
     let above = compat.origin(&["server", "port"]).unwrap();
     assert_eq!(above.source, Source::AboveRoot);
-    assert_eq!(above.file.as_ref(), Some(&parent));
+    assert_eq!(above.file, Some(parent.canonicalize().unwrap()));
     assert!(!above.trust);
+    #[cfg(unix)]
+    {
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&cwd, &alias).unwrap();
+        let via_alias = Loader::<Compat>::new(&alias).load(None).unwrap();
+        let origin = via_alias.origin(&["server", "port"]).unwrap();
+        assert_eq!(origin.source, Source::AboveRoot);
+        assert_eq!(origin.file, above.file);
+        assert!(!origin.trust);
+    }
     fs::write(repo.join("sample.toml"), "server.port = 17").unwrap();
     assert_eq!(normal.load(None).unwrap().value.server.port, 17);
 }
@@ -296,4 +307,43 @@ fn invalid_defaults_fail_even_without_a_file() {
     assert_eq!(loader.load(None).err().unwrap().code, "config.defaults");
     assert!(loader.init(None).is_err());
     assert!(!dir.path().join("sample.toml").exists());
+}
+#[cfg(unix)]
+#[test]
+fn symlinked_working_directory_uses_the_physical_repository_boundary() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let inside = repo.join("inside");
+    let alias = dir.path().join("alias");
+    let root = repo.join("sample.toml");
+    let xdg = dir.path().join("xdg");
+    fs::create_dir_all(&inside).unwrap();
+    fs::create_dir_all(xdg.join("sample")).unwrap();
+    fs::write(xdg.join("sample/sample.toml"), "server.port = 42").unwrap();
+    fs::write(dir.path().join("sample.toml"), "server.port = 6777").unwrap();
+    symlink(&inside, &alias).unwrap();
+    let loader = Loader::<Sample>::new(&alias)
+        .with_env(|k| (k == "XDG_CONFIG_HOME").then(|| xdg.clone().into_os_string()));
+    let marker = repo.join(".git");
+    fs::create_dir(&marker).unwrap();
+    for worktree in [false, true] {
+        if worktree {
+            fs::remove_dir(&marker).unwrap();
+            fs::write(&marker, "gitdir: ../main/.git/worktrees/repo").unwrap();
+        }
+        fs::write(&root, "server.port = 2333").unwrap();
+        let loaded = loader.load(None).unwrap();
+        assert_eq!(loaded.value.server.port, 2333);
+        assert_eq!(
+            loaded.origin(&["server", "port"]).unwrap().file,
+            Some(root.canonicalize().unwrap())
+        );
+        fs::remove_file(&root).unwrap();
+        assert_eq!(loader.validate(None).unwrap().value.server.port, 42);
+    }
+    fs::remove_dir(inside).unwrap();
+    assert!(loader.load(None).is_err());
+    assert!(loader.validate(None).is_err());
 }

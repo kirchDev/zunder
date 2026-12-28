@@ -154,8 +154,12 @@ impl<C: Config> Loader<C> {
         if let Some(path) = &self.env {
             return Ok(Some((Source::Environment, self.cwd.join(path))));
         }
+        let cwd = self
+            .cwd
+            .canonicalize()
+            .map_err(|_| inspect_error(&self.cwd))?;
         let mut source = Source::Ancestor;
-        for dir in self.cwd.ancestors() {
+        for dir in cwd.ancestors() {
             if let Some(path) = candidate::<C>(dir)? {
                 return Ok(Some((source, path)));
             }
@@ -270,13 +274,17 @@ fn present(path: &Path) -> Result<bool, Diagnostic> {
     match fs::symlink_metadata(path) {
         Ok(_) => Ok(true),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(_) => Err(Diagnostic::new(
-            "config.inspect",
-            "Cannot inspect configuration path",
-            "Check directory permissions.",
-        )
-        .at(Location::File(path.display().to_string()))),
+        Err(_) => Err(inspect_error(path)),
     }
+}
+
+fn inspect_error(path: &Path) -> Diagnostic {
+    Diagnostic::new(
+        "config.inspect",
+        "Cannot inspect configuration path",
+        "Check the path and directory permissions.",
+    )
+    .at(Location::File(path.display().to_string()))
 }
 
 fn candidate<C: Config>(dir: &Path) -> Result<Option<PathBuf>, Diagnostic> {
