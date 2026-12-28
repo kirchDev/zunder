@@ -31,6 +31,7 @@ impl Outcome {
 }
 
 mod globals;
+mod scope;
 pub use globals::Globals;
 
 #[derive(Clone, Copy)]
@@ -127,10 +128,11 @@ impl<'a, C: Subcommand> App<'a, C> {
         {
             return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
         }
-        let mut args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-        globals::scope_options(&self.command, &mut args);
+        let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
         let bare = self.bare.filter(|_| args.len() == 1);
         self.command = self.command.subcommand_required(bare.is_none());
+        self.command.build();
+        let args = scope::options(&self.command, args);
         let outcome = self
             .command
             .try_get_matches_from_mut(args)
