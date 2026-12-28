@@ -1,0 +1,23 @@
+[package]
+name = "zunder-update"
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT"
+publish = false
+
+[dependencies]
+flate2 = "1"
+minisign-verify = "0.3.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+zunder-version = { path = "../zunder-version" }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process", "fs"] }
+
+[dev-dependencies]
+minisign = "0.11"
