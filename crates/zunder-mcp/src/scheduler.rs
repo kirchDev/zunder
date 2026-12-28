@@ -1,4 +1,4 @@
-use crate::{Effect, Server, error, failure, process::Process, send};
+use crate::{Effect, MAX_LINE, Server, error, failure, process::Process};
 use serde_json::Value;
 use std::{
     collections::VecDeque,
@@ -12,6 +12,12 @@ use std::{
 
 const MAX_CALLS: usize = 32;
 const MAX_READS: usize = 4;
+
+fn frame(reply: Value) -> Vec<u8> {
+    let mut bytes = reply.to_string().into_bytes();
+    bytes.push(b'\n');
+    bytes
+}
 
 pub(crate) struct Call {
     pub id: Value,
@@ -28,6 +34,8 @@ struct Running {
 struct State {
     waiting: VecDeque<Call>,
     running: Vec<Running>,
+    replies: VecDeque<Vec<u8>>,
+    queued_bytes: usize,
     closed: bool,
     write_error: Option<io::Error>,
 }
@@ -59,6 +67,8 @@ impl<W: Write + Send> Scheduler<W> {
             state: Mutex::new(State {
                 waiting: VecDeque::new(),
                 running: Vec::new(),
+                replies: VecDeque::new(),
+                queued_bytes: 0,
                 closed: false,
                 write_error: None,
             }),
@@ -74,6 +84,7 @@ impl<W: Write + Send> Scheduler<W> {
                     thread::Builder::new()
                         .spawn_scoped(scope, move || worker.work(server, slot == MAX_READS))?;
                 }
+                thread::Builder::new().spawn_scoped(scope, || scheduler.write_replies())?;
                 server.read(input, &scheduler)
             };
             let result = serve();
@@ -88,27 +99,55 @@ impl<W: Write + Send> Scheduler<W> {
     }
 
     pub fn reply(&self, reply: Value) -> io::Result<()> {
-        self.write_reply(reply, None)
-    }
-
-    fn write_reply(&self, reply: Value, cancelled: Option<&AtomicBool>) -> io::Result<()> {
-        // A slow reader must not prevent cancellation. Recheck after waiting
-        // for the writer, then finish the frame even if cancellation arrives.
-        let mut output = self.output.lock().unwrap();
-        if self.state.lock().unwrap().closed {
+        let bytes = frame(reply);
+        let mut state = self.state.lock().unwrap();
+        if state.closed {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
-            return Ok(());
+        // Never wait for output on the input thread. If the peer stops
+        // reading, fail the connection before buffering more than a full
+        // window of maximum-sized frames.
+        if bytes.len() > MAX_CALLS * MAX_LINE as usize - state.queued_bytes {
+            state.cancel(None);
+            return Err(io::ErrorKind::WouldBlock.into());
         }
-        if let Err(err) = send(&mut *output, reply) {
+        state.queued_bytes += bytes.len();
+        state.replies.push_back(bytes);
+        self.ready.notify_all();
+        Ok(())
+    }
+
+    fn write_replies(&self) {
+        let mut state = self.state.lock().unwrap();
+        while state.write_error.is_none() {
+            if let Some(bytes) = state.replies.pop_front() {
+                state.queued_bytes -= bytes.len();
+                drop(state);
+                self.write_reply(bytes, None);
+                state = self.state.lock().unwrap();
+            } else if state.closed {
+                return;
+            } else {
+                state = self.ready.wait(state).unwrap();
+            }
+        }
+    }
+
+    fn write_reply(&self, bytes: Vec<u8>, cancelled: Option<&AtomicBool>) {
+        // EOF cancels calls but still drains immediate replies. Once a frame
+        // starts, finish it even if cancellation arrives during the write.
+        let mut output = self.output.lock().unwrap();
+        if self.state.lock().unwrap().write_error.is_some()
+            || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed))
+        {
+            return;
+        }
+        if let Err(err) = output.write_all(&bytes).and_then(|()| output.flush()) {
             let mut state = self.state.lock().unwrap();
             state.write_error = Some(err);
             state.cancel(None);
             self.ready.notify_all();
-            return Err(io::ErrorKind::BrokenPipe.into());
         }
-        Ok(())
     }
 
     pub fn cancel(&self, id: &Value) {
@@ -162,7 +201,7 @@ impl<W: Write + Send> Scheduler<W> {
             };
             if !cancelled.load(Ordering::Relaxed) {
                 let reply = server.result(&call.id, result, call.modern);
-                let _ = self.write_reply(reply, Some(&cancelled));
+                self.write_reply(frame(reply), Some(&cancelled));
             }
             state = self.state.lock().unwrap();
             state.running.retain(|c| c.id != call.id);

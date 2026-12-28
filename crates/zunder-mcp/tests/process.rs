@@ -563,7 +563,9 @@ struct GatedOutput;
 
 impl Write for GatedOutput {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if fs::remove_file("stall").is_ok() {
+        if fs::remove_file("stall").is_ok()
+            || (bytes.len() > 48 * 1024 && fs::remove_file("stall-large").is_ok())
+        {
             wait_for_release("writing");
             if std::path::Path::new("fail").exists() {
                 return Err(io::ErrorKind::BrokenPipe.into());
@@ -615,6 +617,85 @@ fn stalled_output(action: &str) {
     drop(c.server.stdin.take());
     assert!(c.server.wait().unwrap().success());
     assert_eq!(c.starts(), if action == "cancel" { 3 } else { 2 });
+}
+
+fn ping_before_cancellation(stalled_tool: &str, eof: bool) {
+    let mut c = Client::scheduled();
+    c.call(json!(0), "inspect", "wait-local");
+    c.call(json!(1), "change", "wait-first");
+    c.barrier("wait-local");
+    c.barrier("wait-first");
+    fs::write(c.dir.path().join("stall-large"), []).unwrap();
+    c.call(json!(2), stalled_tool, "exact-budget");
+    c.call(json!(3), "change", "wait-third");
+    if stalled_tool == "inspect" {
+        c.cancel(json!(1));
+    } else {
+        c.request("ping", json!({}));
+        c.release("wait-first");
+        assert_eq!(c.read()["id"], 1);
+    }
+    c.barrier("writing");
+    assert_eq!(c.starts(), 3);
+
+    for id in 4..=6 {
+        c.send(json!({"jsonrpc":"2.0","id":id,"method":"ping"}));
+    }
+    c.call(json!(2), "change", "duplicate");
+    if eof {
+        drop(c.server.stdin.take());
+    } else {
+        c.cancel(json!(3));
+        c.cancel(json!(0));
+    }
+    // A stopped local child proves the reader got past the pings.
+    wait_for_local_stop(&c);
+    c.release("wait-third");
+    if stalled_tool == "inspect" {
+        c.release("wait-first");
+        c.barrier("wait-first.done");
+    }
+    c.release("writing");
+    let reply = c.read();
+    assert_eq!(reply["id"], 2);
+    assert_eq!(reply["result"].to_string().len(), 48 * 1024);
+    for id in 4..=6 {
+        assert_eq!(c.read(), json!({"jsonrpc":"2.0","id":id,"result":{}}));
+    }
+    let duplicate = c.read();
+    assert_eq!(duplicate["id"], 2);
+    assert_eq!(duplicate["error"]["code"], -32600);
+    if !eof {
+        // A later change must pass the cancelled one before we close stdin.
+        c.call(json!(7), "change", "later");
+        assert_eq!(c.read()["id"], 7);
+        drop(c.server.stdin.take());
+    }
+    assert!(c.server.wait().unwrap().success());
+    assert_eq!(c.starts(), if eof { 3 } else { 4 });
+    assert!(!c.dir.path().join("wait-third").exists());
+    assert!(!c.dir.path().join("wait-third.done").exists());
+}
+
+fn broken_ping_output() {
+    let mut c = Client::scheduled();
+    c.call(json!(0), "inspect", "wait-local");
+    c.call(json!(1), "change", "wait-first");
+    c.call(json!(2), "change", "queued");
+    c.barrier("wait-local");
+    c.barrier("wait-first");
+    fs::write(c.dir.path().join("stall"), []).unwrap();
+    c.send(json!({"jsonrpc":"2.0","id":3,"method":"ping"}));
+    c.barrier("writing");
+    c.send(json!({"jsonrpc":"2.0","id":4,"method":"ping"}));
+    fs::write(c.dir.path().join("fail"), []).unwrap();
+    c.release("writing");
+    wait_for_local_stop(&c);
+    c.release("wait-first");
+    drop(c.server.stdin.take());
+    assert!(c.server.wait().unwrap().success());
+    c.barrier("wait-first.done");
+    assert_eq!(c.starts(), 2);
 }
 
 fn numeric_round_trip() {
@@ -705,6 +786,11 @@ fn main() -> ExitCode {
             for action in ["cancel", "eof", "fail"] {
                 stalled_output(action);
             }
+            for stalled_tool in ["change", "inspect"] {
+                ping_before_cancellation(stalled_tool, false);
+                ping_before_cancellation(stalled_tool, true);
+            }
+            broken_ping_output();
             adapters();
             outcomes();
             numeric_round_trip();

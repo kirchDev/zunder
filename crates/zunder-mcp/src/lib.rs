@@ -53,13 +53,6 @@ fn error(id: Option<&Value>, code: i32, text: &str) -> Value {
     reply
 }
 
-fn send(out: &mut impl Write, reply: Value) -> io::Result<()> {
-    let mut bytes = serde_json::to_vec(&reply)?;
-    bytes.push(b'\n');
-    out.write_all(&bytes)?;
-    out.flush()
-}
-
 impl Server<'_> {
     /// Read until EOF and join all children. Cancellation suppresses replies
     /// but cannot undo a started change or stop an active remote read.
