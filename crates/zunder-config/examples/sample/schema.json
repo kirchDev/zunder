@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Sample",
+  "type": "object",
+  "properties": {
+    "server": {
+      "$ref": "#/$defs/Server",
+      "default": {
+        "hosts": ["localhost"],
+        "port": 8080,
+        "token": null
+      }
+    }
+  },
+  "additionalProperties": false,
+  "$defs": {
+    "Server": {
+      "type": "object",
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "default": ["localhost"],
+          "items": {
+            "type": "string"
+          }
+        },
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "default": 8080,
+          "maximum": 65535,
+          "minimum": 1
+        },
+        "token": {
+          "type": ["string", "null"],
+          "default": null
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,30 @@
+[package]
+name = "zunder-config"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[features]
+json = ["dep:serde_json"]
+yaml = ["dep:serde-saphyr"]
+schema = ["dep:schemars"]
+
+[dependencies]
+schemars = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde-saphyr = { version = "3", optional = true }
+serde-value = "0.7"
+serde_json = { version = "1", optional = true }
+tempfile = "3"
+toml = "1"
+zunder-diagnostic = { path = "../zunder-diagnostic" }
+
+[dev-dependencies]
+clap = { version = "4", features = ["derive"] }
+jsonschema = { version = "0.68", default-features = false }
+serde_json = "1"
+
+[[example]]
+name = "schema"
+required-features = ["schema"]
