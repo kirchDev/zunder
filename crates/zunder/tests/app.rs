@@ -904,3 +904,206 @@ fn completed_status_survives_closed_stdout_but_not_other_delivery_errors() {
         );
     }
 }
+
+#[test]
+fn global_constraints_follow_the_selected_command() {
+    #[derive(Subcommand)]
+    enum Commands {
+        #[command(short_flag = 'r')]
+        Run(Options),
+        #[command(alias = "p")]
+        Project {
+            #[arg(long)]
+            local: bool,
+            #[arg(short, long, alias = "user")]
+            owner: Option<String>,
+            #[command(subcommand)]
+            action: Action,
+        },
+    }
+    #[derive(Subcommand)]
+    enum Action {
+        #[command(alias = "ls")]
+        List(Options),
+    }
+    #[derive(clap::Args)]
+    struct Options {
+        #[arg(long, conflicts_with = "zunder.json")]
+        plain: bool,
+        #[arg(long, conflicts_with = "zunder.no-input")]
+        prompt: bool,
+        #[arg(long, requires = "zunder.json")]
+        envelope: bool,
+    }
+
+    for (path, option, flag) in [
+        (&["-vr"][..], "--plain", "--json"),
+        (&["project", "--local", "list"], "--plain", "--json"),
+        (
+            &["project", "--owner", "list", "list"],
+            "--prompt",
+            "--no-input",
+        ),
+        (&["p", "-olist", "ls"], "--prompt", "--no-input"),
+        (&["p", "--user=list", "ls"], "--plain", "--json"),
+    ] {
+        for args in [
+            [&["demo", flag][..], path, &[option]].concat(),
+            [&["demo"][..], path, &[option, flag]].concat(),
+        ] {
+            rejected(
+                App::new("demo", "1.0", |_: Commands, _| panic!()),
+                &args,
+                flag,
+            );
+        }
+    }
+
+    let invalid = App::new("demo", "1.0", |_: Commands, _| panic!());
+    let (status, out, err) = capture(invalid, &["demo", "-vr-json", "--envelope"]);
+    assert_eq!(status, ExitCode::from(2));
+    assert!(out.is_empty() && !err.is_empty());
+
+    for args in [
+        &["demo", "--json", "p", "--owner", "list", "ls", "--envelope"][..],
+        &["demo", "p", "--owner", "list", "ls", "--envelope", "--json"],
+        &["demo", "p", "-olist", "--json", "ls", "--envelope"],
+    ] {
+        let app = App::new("demo", "1.0", |command: Commands, globals| {
+            let Commands::Project {
+                owner,
+                action: Action::List(options),
+                ..
+            } = command
+            else {
+                panic!("unexpected command")
+            };
+            assert!(options.envelope);
+            assert_eq!(owner.as_deref(), Some("list"));
+            Outcome::Success(globals.format.clone())
+        });
+        assert_eq!(
+            capture(app, args),
+            (ExitCode::SUCCESS, "json".into(), String::new())
+        );
+    }
+    let app = App::new("demo", "1.0", |_: Commands, _| panic!());
+    rejected(
+        app,
+        &["demo", "p", "--owner", "list", "ls", "--envelope"],
+        "--json",
+    );
+}
+
+#[test]
+fn parent_constraints_see_leaf_flags_but_not_forwarded_data() {
+    #[derive(Subcommand)]
+    enum Tool {
+        Project {
+            #[arg(long, conflicts_with = "zunder.json")]
+            plain: bool,
+            #[arg(long, requires = "zunder.no-input")]
+            batch: bool,
+            #[command(subcommand)]
+            action: Action,
+        },
+    }
+    #[derive(Subcommand)]
+    enum Action {
+        List {
+            #[arg(trailing_var_arg = true)]
+            rest: Vec<String>,
+        },
+        Files {
+            names: Vec<String>,
+        },
+        #[command(external_subcommand)]
+        Other(Vec<String>),
+    }
+    let app = || {
+        App::new("demo", "1.0", |Tool::Project { action, .. }, globals| {
+            let rest = match action {
+                Action::List { rest } => rest,
+                Action::Other(rest) => rest,
+                Action::Files { names } => names,
+            };
+            Outcome::Success(format!("{} {} {rest:?}", globals.verbose, globals.no_input))
+        })
+    };
+    rejected(
+        app(),
+        &["demo", "project", "--plain", "list", "--json"],
+        "--json",
+    );
+    rejected(app(), &["demo", "project", "--batch", "list"], "--no-input");
+    rejected(
+        app(),
+        &["demo", "project", "--plain", "files", "a", "b", "--json"],
+        "--json",
+    );
+    assert_eq!(
+        capture(
+            app(),
+            &[
+                "demo",
+                "-v",
+                "project",
+                "--batch",
+                "-v",
+                "list",
+                "--no-input",
+                "-v"
+            ]
+        )
+        .1,
+        "3 true []"
+    );
+    for path in [
+        &["list", "--", "plugin"][..],
+        &["list", "plugin"],
+        &["plugin"],
+    ] {
+        let args = [&["demo", "project", "--plain"][..], path, &["--json"]].concat();
+        assert_eq!(capture(app(), &args).1, r#"0 false ["plugin", "--json"]"#);
+    }
+    let (status, out, err) = capture(app(), &["demo", "--json", "project", "help", "list"]);
+    assert_eq!(status, ExitCode::SUCCESS, "{err}");
+    assert!(out.contains("Usage:"));
+}
+
+#[cfg(unix)]
+#[test]
+fn short_commands_preserve_os_values_and_reject_malformed_clusters() {
+    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+    #[derive(Subcommand)]
+    enum Tool {
+        #[command(short_flag = 'r')]
+        Run {
+            #[arg(short = 'o', requires = "zunder.json")]
+            owner: std::ffi::OsString,
+        },
+    }
+    let app = || {
+        App::new("demo", "1.0", |Tool::Run { owner }, globals| {
+            assert_eq!(owner.as_bytes(), b"list-\xff");
+            assert_eq!(globals.verbose, 1);
+            Outcome::Success("ok".into())
+        })
+    };
+    let args = |cluster| {
+        [
+            OsStr::new("demo"),
+            OsStr::new("--json"),
+            OsStr::from_bytes(cluster),
+        ]
+    };
+    assert_eq!(
+        app().run_from(args(b"-vrolist-\xff"), Vec::new(), Vec::new()),
+        ExitCode::SUCCESS
+    );
+    assert_eq!(
+        app().run_from(args(b"-vr\xff"), Vec::new(), Vec::new()),
+        ExitCode::from(2)
+    );
+}
