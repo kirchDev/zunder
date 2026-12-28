@@ -52,11 +52,32 @@
     "stderr": "",
     "changes": []
   },
+  "bumpthis bare": {
+    "status": 0,
+    "stdin": "",
+    "stdout": "",
+    "stderr": "",
+    "changes": []
+  },
   "bumpthis invalid": {
     "status": 2,
     "stdin": "",
     "stdout": "",
     "stderr": "error[cli.invalid_arguments]: unexpected argument found: --invalid\ncommand: bumpthis\nhelp: Run `bumpthis --help` to see the supported arguments.\n",
+    "changes": []
+  },
+  "gitignore-sync version": {
+    "status": 0,
+    "stdin": "",
+    "stdout": "0.13.0\n",
+    "stderr": "",
+    "changes": []
+  },
+  "gitignore-sync verbose": {
+    "status": 2,
+    "stdin": "",
+    "stdout": "",
+    "stderr": "error: unexpected argument '--verbose' found\n\nUsage: gitignore-sync <COMMAND>\n\nFor more information, try '--help'.\n",
     "changes": []
   },
   "gitignore-sync sync": {

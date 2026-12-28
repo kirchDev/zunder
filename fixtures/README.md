@@ -46,6 +46,13 @@ base64 fallback for binary data. Only the absolute path of the synthetic
 record contents and modes before and after, excluding Git internals. A null
 side means the file was created or removed. An empty list requires no changes.
 
+Bare bumpthis succeeds silently. The facade's `bare` callback can preserve
+that behavior without selecting a command. Gitignore-sync prints just its
+version for `-v`. Its v0.13.0 release rejects `--verbose sync` with exit 2.
+All three cases leave files unchanged. The facade's `short_version` option
+keeps `-v` for version and accepts `--verbose` for reporting. This addition
+is tested with a small consumer. No tool has migrated.
+
 The MCP cases send initialization, the initialized notification, a tools
 list request and an unknown method over stdio. Each stdout element is one
 reply including its final newline. Bumpthis reports server version `0.8.0`

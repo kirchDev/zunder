@@ -285,10 +285,23 @@ const cases: Case[] = [
   },
   { tool: 'bumpthis', name: 'mcp', args: ['mcp'] },
   { tool: 'bumpthis', name: 'next', args: ['next'] },
+  { tool: 'bumpthis', name: 'bare', args: [] },
   {
     tool: 'bumpthis',
     name: 'invalid',
     args: ['next', '--invalid'],
+    reject: true
+  },
+  {
+    tool: 'gitignore-sync',
+    name: 'version',
+    args: ['-v']
+  },
+  {
+    tool: 'gitignore-sync',
+    name: 'verbose',
+    args: ['--verbose', 'sync'],
+    files: { '.gitignore': stale },
     reject: true
   },
   {
