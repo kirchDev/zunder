@@ -13,9 +13,21 @@ pub struct Sample {
 #[serde(default, deny_unknown_fields)]
 pub struct Server {
     #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 65535)))]
+    #[serde(deserialize_with = "deserialize_port")]
     pub port: u16,
     pub token: Option<String>,
     pub hosts: Vec<String>,
+}
+
+// JSON Schema treats 81 and 81.0 as the same integer. Every u16 is
+// exactly representable as f64, so require a lossless round trip.
+fn deserialize_port<'de, D: serde::Deserializer<'de>>(input: D) -> Result<u16, D::Error> {
+    let number = f64::deserialize(input)?;
+    let port = number as u16;
+    if f64::from(port) != number {
+        return Err(serde::de::Error::custom("expected a 16-bit port"));
+    }
+    Ok(port)
 }
 
 impl Default for Server {
