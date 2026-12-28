@@ -4,13 +4,15 @@ use std::{
 };
 
 use clap::{Arg, ArgAction, Command};
-use clap_lex::{ArgCursor, OsStrExt, RawArgs, ShortFlags};
+use clap_lex::{OsStrExt, ParsedArg, RawArgs, ShortFlags};
 
 struct Level<'a> {
     command: &'a Command,
     settings: &'a Command,
     infer_commands: OnceCell<bool>,
     infer_options: OnceCell<bool>,
+    position: usize,
+    pending_positional: Option<&'a Arg>,
     name: OsString,
     args: Vec<OsString>,
     globals: Vec<OsString>,
@@ -23,6 +25,8 @@ impl<'a> Level<'a> {
             settings,
             infer_commands: OnceCell::new(),
             infer_options: OnceCell::new(),
+            position: 1,
+            pending_positional: None,
             name,
             args: Vec::new(),
             globals: Vec::new(),
@@ -83,6 +87,144 @@ impl<'a> Level<'a> {
             .try_get_matches_from(["probe", prefix])
             .is_ok()
     }
+
+    fn positional(&self) -> Option<&'a Arg> {
+        self.command
+            .get_positionals()
+            .find(|arg| arg.get_index() == Some(self.position))
+    }
+
+    fn named_command(&self, value: &OsStr) -> Option<&'a Command> {
+        if self.command.is_args_conflicts_with_subcommands_set() && !self.args.is_empty() {
+            return None;
+        }
+        self.subcommand(value)
+    }
+
+    // Follow clap_builder's Parser::parse, parse_long_arg and parse_short_arg.
+    // A pending value suppresses ordinary command names. Hyphenated words
+    // have separate rules for an active argument and an unstarted positional.
+    fn word<'v>(&self, token: &ParsedArg<'v>, pending: Option<&Arg>) -> Word<'a, 'v> {
+        if (pending.is_none() || self.command.is_subcommand_precedence_over_arg_set())
+            && let Some(child) = self.named_command(token.to_value_os())
+        {
+            return Word::Command(child);
+        }
+        if pending.is_some_and(|arg| accepts_as_value(arg, token)) {
+            return Word::Value;
+        }
+        if token.is_escape() {
+            return Word::Stop;
+        }
+        if let Some((name, attached)) = token.to_long() {
+            let Ok(name) = name else { return Word::Stop };
+            if let Some(arg) = self.long_arg(name) {
+                return Word::Long(arg, attached);
+            }
+            if let Some(child) = self.long_command(name) {
+                return Word::Command(child);
+            }
+            if !self.positional().is_some_and(allows_hyphens) {
+                return Word::Stop;
+            }
+        }
+        if let Some(shorts) = token.to_short() {
+            // clap treats the entire cluster as data if any short is unknown.
+            if let Some(arg) = self.positional()
+                && ((arg.is_allow_negative_numbers_set() && shorts.is_negative_number())
+                    || (allows_hyphens(arg)
+                        && shorts
+                            .clone()
+                            .any(|c| c.ok().and_then(|c| short_arg(self.command, c)).is_none())))
+            {
+                return Word::Value;
+            }
+            return Word::Short(shorts);
+        }
+        Word::Value
+    }
+
+    // A missing or variadic penultimate positional may need to leave
+    // the last value before a flag or command for the final positional.
+    fn final_positional(&self, arg: &Arg, next: Option<ParsedArg<'_>>) -> Option<&'a Arg> {
+        let count = self.command.get_positionals().count();
+        if self.position + 1 != count || arg.get_value_terminator().is_some() {
+            return None;
+        }
+        let last = self
+            .command
+            .get_positionals()
+            .find(|a| a.get_index() == Some(count))?;
+        let variadic = !last.is_last_set()
+            && self
+                .command
+                .get_positionals()
+                .any(|a| a.get_index() != Some(count) && multiple(a));
+        if !variadic && !self.command.is_allow_missing_positional_set() {
+            return None;
+        }
+        let at_end = next.is_none_or(|word| {
+            ((word.is_long() || word.is_short()) && !accepts_as_value(arg, &word))
+                || self.named_command(word.to_value_os()).is_some()
+        });
+        at_end.then_some(last)
+    }
+
+    fn take_positional(&mut self, value: &OsStr, next: Option<ParsedArg<'_>>) -> bool {
+        let Some(mut arg) = self.positional() else {
+            // External commands own their entire tail.
+            return false;
+        };
+        if let Some(last) = self.final_positional(arg, next) {
+            self.position += 1;
+            arg = last;
+        }
+        if arg.is_trailing_var_arg_set() || arg.is_last_set() {
+            return false;
+        }
+        if multiple(arg) && !terminates(arg, value) {
+            self.pending_positional = Some(arg);
+        } else {
+            self.position += 1;
+        }
+        true
+    }
+}
+
+enum Word<'a, 'v> {
+    Command(&'a Command),
+    Long(&'a Arg, Option<&'v OsStr>),
+    Short(ShortFlags<'v>),
+    Value,
+    Stop,
+}
+
+fn multiple(arg: &Arg) -> bool {
+    arg.get_num_args().unwrap() != clap::builder::ValueRange::SINGLE
+        || matches!(arg.get_action(), ArgAction::Append)
+}
+
+fn terminates(arg: &Arg, value: &OsStr) -> bool {
+    arg.get_value_terminator()
+        .is_some_and(|term| value == term.as_str())
+}
+
+fn allows_hyphens(arg: &Arg) -> bool {
+    arg.is_allow_hyphen_values_set() && !arg.is_last_set()
+}
+
+fn accepts_as_value(arg: &Arg, token: &ParsedArg<'_>) -> bool {
+    arg.is_allow_hyphen_values_set()
+        || (arg.is_allow_negative_numbers_set() && token.is_negative_number())
+}
+
+fn short_arg(command: &Command, short: char) -> Option<&Arg> {
+    command.get_arguments().find(|arg| {
+        arg.get_short() == Some(short)
+            || arg
+                .get_all_short_aliases()
+                .is_some_and(|aliases| aliases.contains(&short))
+    })
 }
 
 // clap validates each command before propagating globals. Supply the other
@@ -96,59 +238,26 @@ pub(crate) fn options(root: &Command, settings: &Command, args: Vec<OsString>) -
     };
     let mut parents = Vec::new();
     let mut level = Level::new(root, settings, bin.to_owned());
-    let mut positional = 1;
-
     while !raw.is_end(&cursor) {
         let token = raw.next(&mut cursor).unwrap();
         let value = token.to_value_os();
         let command = level.command;
         let settings = level.settings;
-        if token.is_escape() {
-            level.args.push(value.to_owned());
-            break;
-        }
-        let (arg, attached) = if let Some(mut shorts) = token.to_short() {
-            let (prefix, boundary) = cluster(root, command, &mut shorts, &mut level.globals);
-            if let Boundary::Command(child) = boundary {
-                let rest = shorts.next_value_os();
-                if rest.is_some_and(|tail| tail.starts_with("-")) {
-                    // Let clap diagnose a malformed cluster without manufacturing a long flag.
-                    level.args.push(value.to_owned());
+        let pending = level.pending_positional.take();
+        let (arg, attached) = match level.word(&token, pending) {
+            Word::Stop => {
+                level.args.push(value.to_owned());
+                break;
+            }
+            Word::Value => {
+                let more = level.take_positional(value, raw.peek(&cursor));
+                level.args.push(value.to_owned());
+                if !more {
                     break;
                 }
-                parents.push(level);
-                level = Level::new(
-                    child,
-                    settings.find_subcommand(child.get_name()).unwrap(),
-                    prefix,
-                );
-                positional = 1;
-                if let Some(rest) = rest {
-                    let mut tail = OsString::from("-");
-                    tail.push(rest);
-                    raw.insert(&cursor, [tail]);
-                }
                 continue;
             }
-            let mut word = prefix;
-            let rest = shorts.next_value_os();
-            if let Some(rest) = rest {
-                word.push(rest);
-            }
-            level.args.push(word);
-            let Boundary::Value(arg) = boundary else {
-                continue;
-            };
-            (arg, rest.is_some())
-        } else {
-            let long = token.to_long();
-            let option = long.and_then(|(name, _)| level.long_arg(name.ok()?));
-            let child = match long {
-                Some((Ok(name), _)) if option.is_none() => level.long_command(name),
-                None => level.subcommand(value),
-                _ => None,
-            };
-            if let Some(child) = child {
+            Word::Command(child) => {
                 if child.get_name() == "help" && !command.is_disable_help_subcommand_set() {
                     level.args.push(value.to_owned());
                     break;
@@ -159,51 +268,68 @@ pub(crate) fn options(root: &Command, settings: &Command, args: Vec<OsString>) -
                     settings.find_subcommand(child.get_name()).unwrap(),
                     value.to_owned(),
                 );
-                positional = 1;
                 continue;
             }
-            level.args.push(value.to_owned());
-            let Some((Ok(_), attached)) = long else {
-                let Some(arg) = command
-                    .get_positionals()
-                    .find(|arg| arg.get_index() == Some(positional))
-                else {
-                    // External commands own their entire tail.
-                    break;
+            Word::Long(arg, attached) => {
+                level.args.push(value.to_owned());
+                if is_framework(root, arg) {
+                    // Inference can differ between levels. Copy only canonical names.
+                    let mut canonical = OsString::from(format!("--{}", arg.get_long().unwrap()));
+                    if let Some(value) = attached {
+                        canonical.push("=");
+                        canonical.push(value);
+                    }
+                    level.globals.push(canonical);
+                }
+                (arg, attached.is_some())
+            }
+            Word::Short(mut shorts) => {
+                let (prefix, boundary) = cluster(root, command, &mut shorts, &mut level.globals);
+                if let Boundary::Command(child) = boundary {
+                    let rest = shorts.next_value_os();
+                    if rest.is_some_and(|tail| tail.starts_with("-")) {
+                        // Let clap diagnose a malformed cluster without manufacturing a long flag.
+                        level.args.push(value.to_owned());
+                        break;
+                    }
+                    parents.push(level);
+                    level = Level::new(
+                        child,
+                        settings.find_subcommand(child.get_name()).unwrap(),
+                        prefix,
+                    );
+                    if let Some(rest) = rest {
+                        let mut tail = OsString::from("-");
+                        tail.push(rest);
+                        raw.insert(&cursor, [tail]);
+                    }
+                    continue;
+                }
+                level.args.push(value.to_owned());
+                let Boundary::Value(arg) = boundary else {
+                    continue;
                 };
-                if arg.is_trailing_var_arg_set() {
+                (arg, shorts.next_value_os().is_some())
+            }
+        };
+        if !attached && !arg.is_require_equals_set() {
+            for _ in 0..arg.get_num_args().unwrap().max_values() {
+                let Some(next) = raw.peek(&cursor) else { break };
+                if !matches!(level.word(&next, Some(arg)), Word::Value) {
                     break;
                 }
-                if arg.get_num_args().unwrap().max_values() == 1
-                    || arg
-                        .get_value_terminator()
-                        .is_some_and(|term| value == term.as_str())
-                {
-                    positional += 1;
+                let value = raw.next_os(&mut cursor).unwrap();
+                level.args.push(value.to_owned());
+                if terminates(arg, value) {
+                    break;
                 }
-                continue;
-            };
-            let Some(arg) = option else {
-                break;
-            };
-            (arg, attached.is_some())
-        };
-        let start = level.args.len() - 1;
-        if !attached && !arg.is_require_equals_set() {
-            copy_values(&mut level, arg, &raw, &mut cursor);
-        }
-        if is_framework(root, arg) {
-            // The same abbreviation can be ambiguous or disabled on another level.
-            if let Some((Ok(_), attached)) = token.to_long() {
-                let mut canonical = OsString::from(format!("--{}", arg.get_long().unwrap()));
-                if let Some(value) = attached {
-                    canonical.push("=");
-                    canonical.push(value);
+                if is_framework(root, arg) {
+                    // Keep the copied value attached even if a different level
+                    // gives precedence to a command with this name.
+                    let option = level.globals.last_mut().unwrap();
+                    option.push("=");
+                    option.push(value);
                 }
-                level.globals.push(canonical);
-                level.globals.extend_from_slice(&level.args[start + 1..]);
-            } else {
-                level.globals.extend_from_slice(&level.args[start..]);
             }
         }
     }
@@ -295,14 +421,7 @@ fn cluster<'a>(
 ) -> (OsString, Boundary<'a>) {
     let mut prefix = String::from("-");
     while let Some(short) = shorts.next_flag() {
-        let short = match short {
-            Ok(short) => short,
-            Err(bytes) => {
-                let mut word = OsString::from(prefix);
-                word.push(bytes);
-                return (word, Boundary::End);
-            }
-        };
+        let Ok(short) = short else { break };
         prefix.push(short);
         if let Some(child) = command.get_subcommands().find(|child| {
             child.get_short_flag() == Some(short)
@@ -312,12 +431,7 @@ fn cluster<'a>(
         }) {
             return (prefix.into(), Boundary::Command(child));
         }
-        let Some(arg) = command.get_arguments().find(|arg| {
-            arg.get_short() == Some(short)
-                || arg
-                    .get_all_short_aliases()
-                    .is_some_and(|aliases| aliases.contains(&short))
-        }) else {
+        let Some(arg) = short_arg(command, short) else {
             break;
         };
         if arg.is_require_equals_set()
@@ -334,30 +448,4 @@ fn cluster<'a>(
         }
     }
     (prefix.into(), Boundary::End)
-}
-
-fn copy_values(level: &mut Level, arg: &Arg, raw: &RawArgs, cursor: &mut ArgCursor) {
-    for _ in 0..arg.get_num_args().unwrap().max_values() {
-        let Some(next) = raw.peek(cursor) else { break };
-        let value = next.to_value_os();
-        if level.command.is_subcommand_precedence_over_arg_set()
-            && level.subcommand(value).is_some()
-        {
-            break;
-        }
-        let end = arg
-            .get_value_terminator()
-            .is_some_and(|term| value == term.as_str());
-        if !end
-            && (next.is_long() || next.is_short() || next.is_escape())
-            && !arg.is_allow_hyphen_values_set()
-            && !(arg.is_allow_negative_numbers_set() && next.is_negative_number())
-        {
-            break;
-        }
-        level.args.push(raw.next_os(cursor).unwrap().to_owned());
-        if end {
-            break;
-        }
-    }
 }
