@@ -465,3 +465,179 @@ fn inherited_global_collisions_block_the_whole_tree() {
     check::<Alias>("--dest");
     check::<Short>("-d");
 }
+
+#[test]
+fn generated_version_id_blocks_dispatch_even_on_other_commands() {
+    #[derive(Subcommand)]
+    enum Tool {
+        Install { version: String },
+    }
+    let install = &["demo", "install", "1.2.3"];
+    let app = App::new("demo", "1.0", |Tool::Install { version }, _| {
+        Outcome::Success(version)
+    });
+    assert_eq!(capture(app, install).1, "1.2.3");
+
+    for args in [&install[..], &["demo", "info"]] {
+        let app = App::new("demo", "1.0", |_: Tool, _| panic!("domain"))
+            .short_version()
+            .builtin(zunder::Builtin::Info, |_, _| panic!("built-in"));
+        rejected(app, args, "version");
+    }
+}
+
+#[test]
+fn generated_ids_are_independent_of_option_spelling() {
+    #[derive(Subcommand)]
+    enum Version {
+        Install {
+            #[arg(long = "target-version")]
+            version: String,
+        },
+    }
+    #[derive(Subcommand)]
+    enum Renamed {
+        Install {
+            #[arg(long = "target-version")]
+            requested: String,
+        },
+    }
+    let args = &["demo", "install", "--target-version", "1.2.3"];
+    let valid = App::new("demo", "1.0", |Renamed::Install { requested }, _| {
+        Outcome::Success(requested)
+    });
+    assert_eq!(capture(valid.short_version(), args).1, "1.2.3");
+    rejected(
+        App::new("demo", "1.0", |_: Version, _| panic!()).short_version(),
+        args,
+        "version",
+    );
+}
+
+#[test]
+fn generated_help_id_blocks_dispatch() {
+    #[derive(Subcommand)]
+    enum Tool {
+        Read { help: String },
+    }
+    rejected(
+        App::new("demo", "1.0", |_: Tool, _| panic!()),
+        &["demo", "read", "notes"],
+        "help",
+    );
+}
+
+#[test]
+fn disabling_version_leaves_uppercase_v_to_the_tool() {
+    #[derive(Subcommand)]
+    enum Tool {
+        #[command(disable_version_flag = true)]
+        Install {
+            package: String,
+            #[arg(short = 'V')]
+            verify: bool,
+        },
+    }
+    let app = || {
+        App::new("demo", "1.0", |Tool::Install { package, verify }, _| {
+            assert!(verify);
+            Outcome::Success(package)
+        })
+        .short_version()
+        .builtin(zunder::Builtin::Info, |_, _| {
+            Outcome::Success("info".into())
+        })
+    };
+    for (args, expected) in [
+        (&["demo", "install", "widget", "-V"][..], "widget"),
+        (&["demo", "install", "-v"], "1.0\n"),
+        (&["demo", "-v"], "1.0\n"),
+        (&["demo", "info"], "info"),
+    ] {
+        assert_eq!(
+            capture(app(), args),
+            (ExitCode::SUCCESS, expected.into(), String::new())
+        );
+    }
+}
+
+#[test]
+fn explicit_version_settings_reach_nested_commands() {
+    #[derive(Subcommand)]
+    enum Tool {
+        #[command(long_version = "2.0", propagate_version = true, subcommand)]
+        Repo(Action),
+    }
+    #[derive(Subcommand)]
+    enum Action {
+        Install { version: String },
+    }
+    rejected(
+        App::new("demo", "1.0", |_: Tool, _| panic!()),
+        &["demo", "repo", "install", "1.2.3"],
+        "version",
+    );
+}
+
+#[test]
+fn long_version_alone_reserves_its_flag() {
+    #[derive(Subcommand)]
+    enum Tool {
+        #[command(long_version = "2.0")]
+        Install {
+            #[arg(short = 'V')]
+            verify: bool,
+        },
+    }
+    rejected(
+        App::new("demo", "1.0", |_: Tool, _| panic!()),
+        &["demo", "install", "-V"],
+        "-V",
+    );
+}
+
+#[test]
+fn disabled_generated_flags_leave_nested_ids_and_spellings_available() {
+    #[derive(Subcommand)]
+    enum Tool {
+        #[command(subcommand, disable_version_flag = true, disable_help_flag = true)]
+        Repo(Action),
+    }
+    #[derive(Subcommand)]
+    enum Action {
+        Install {
+            #[arg(long)]
+            version: String,
+            #[arg(short, long)]
+            help: bool,
+        },
+    }
+    let app = App::new(
+        "demo",
+        "1.0",
+        |Tool::Repo(Action::Install { version, help }), _| {
+            assert!(help);
+            Outcome::Success(version)
+        },
+    );
+    let args = &["demo", "repo", "install", "--version", "1.2.3", "-h"];
+    assert_eq!(capture(app.short_version(), args).1, "1.2.3");
+}
+
+#[test]
+fn generated_version_id_cannot_be_an_argument_group() {
+    #[derive(clap::Args)]
+    #[group(id = "version")]
+    struct Options {
+        package: String,
+    }
+    #[derive(Subcommand)]
+    enum Tool {
+        Install(Options),
+    }
+    rejected(
+        App::new("demo", "1.0", |_: Tool, _| panic!()).short_version(),
+        &["demo", "install", "widget"],
+        "version",
+    );
+}

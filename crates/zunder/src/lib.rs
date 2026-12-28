@@ -113,7 +113,7 @@ impl<'a, C: Subcommand> App<'a, C> {
         if self.short_version {
             self.command = self.command.propagate_version(true);
         }
-        if let Err(message) = validate(&self.command, self.short_version, &[]) {
+        if let Err(message) = validate(&self.command, &Inherited::default()) {
             return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
         }
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
@@ -158,8 +158,16 @@ fn registered_subcommand(matches: &ArgMatches) -> Option<(&str, &ArgMatches)> {
         .filter(|(_, child)| !child.contains_id(""))
 }
 
+#[derive(Default)]
+struct Inherited<'a> {
+    globals: Vec<&'a Arg>,
+    propagate_version: bool,
+    disable_version: bool,
+    disable_help: bool,
+}
+
 // clap's debug assertions do not protect optimized binaries.
-fn validate(command: &Command, propagate_version: bool, inherited: &[&Arg]) -> Result<(), String> {
+fn validate(command: &Command, inherited: &Inherited<'_>) -> Result<(), String> {
     use std::collections::HashSet;
     let mut names = HashSet::new();
     let mut ids = HashSet::new();
@@ -171,17 +179,46 @@ fn validate(command: &Command, propagate_version: bool, inherited: &[&Arg]) -> R
             Err(format!("duplicate flag '{flag}'"))
         }
     };
-    if !command.is_disable_help_flag_set() {
+    let disable_help = inherited.disable_help || command.is_disable_help_flag_set();
+    if !disable_help {
+        ids.insert("help");
         add("--help".into())?;
         add("-h".into())?;
     }
-    if propagate_version
-        || (command.get_version().is_some() && !command.is_disable_version_flag_set())
-    {
+    let local_version = command.get_version().is_some() || command.get_long_version().is_some();
+    let has_version = inherited.propagate_version || local_version;
+    let propagate_version = inherited.propagate_version || command.is_propagate_version_set();
+    if propagate_version && !has_version {
+        return Err(format!(
+            "no version to propagate from '{}'",
+            command.get_name()
+        ));
+    }
+    // clap reports a missing version as disabled too. Supply metadata on a copy
+    // to distinguish an explicit opt-out before clap propagates settings.
+    let disable_version = inherited.disable_version
+        || if local_version {
+            command.is_disable_version_flag_set()
+        } else {
+            (has_version || command.has_subcommands())
+                && command.clone().version("").is_disable_version_flag_set()
+        };
+    if has_version && !disable_version {
+        ids.insert("version");
         add("--version".into())?;
         add("-V".into())?;
     }
-    for arg in inherited.iter().copied().chain(command.get_arguments()) {
+    for group in command.get_groups() {
+        if ids.contains(group.get_id().as_str()) {
+            return Err(format!("duplicate argument '{}'", group.get_id()));
+        }
+    }
+    for arg in inherited
+        .globals
+        .iter()
+        .copied()
+        .chain(command.get_arguments())
+    {
         for long in arg
             .get_long()
             .into_iter()
@@ -196,15 +233,21 @@ fn validate(command: &Command, propagate_version: bool, inherited: &[&Arg]) -> R
         {
             add(format!("-{short}"))?;
         }
-        if !ids.insert(arg.get_id()) {
+        if !ids.insert(arg.get_id().as_str()) {
             return Err(format!("duplicate argument '{}'", arg.get_id()));
         }
     }
     if !command.is_disable_help_subcommand_set() {
         names.insert("help");
     }
-    let mut globals = inherited.to_vec();
+    let mut globals = inherited.globals.clone();
     globals.extend(command.get_arguments().filter(|arg| arg.is_global_set()));
+    let settings = Inherited {
+        globals,
+        propagate_version,
+        disable_version,
+        disable_help,
+    };
     for child in command.get_subcommands() {
         for name in std::iter::once(child.get_name()).chain(child.get_all_aliases()) {
             if !names.insert(name) {
@@ -225,7 +268,7 @@ fn validate(command: &Command, propagate_version: bool, inherited: &[&Arg]) -> R
         {
             add(format!("-{short}"))?;
         }
-        validate(child, propagate_version, &globals)?;
+        validate(child, &settings)?;
     }
     Ok(())
 }
