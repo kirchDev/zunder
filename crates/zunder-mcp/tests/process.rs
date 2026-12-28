@@ -153,6 +153,13 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
         "args":env::args().skip(1).collect::<Vec<_>>(),
         "label":label,"input":input,"count":count,"check":check
     });
+    if input == "numbers" {
+        data = json!({
+            "ratios": (1..=200).map(|i| f64::from(i) / 201.0).collect::<Vec<_>>(),
+            "integers": [i64::MIN, 0, u64::MAX],
+            "floats": [-0.0, 0.1, f64::MIN_POSITIVE, f64::MAX],
+        });
+    }
     // The empty string result occupies 251 bytes. ASCII adds two
     // bytes per character across both representations, a newline five.
     if input == "exact-budget" {
@@ -192,15 +199,20 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
         extra: &[],
         json: Json::New,
     };
+    let mut document = Vec::new();
     let code = output
         .run(
             &matches,
             "inspect",
-            &mut CheckedWriter::new(Stream::Stdout, io::stdout()),
+            &mut CheckedWriter::new(Stream::Stdout, &mut document),
             || zunder_output::Outcome { status, result },
             |_, _| unreachable!(),
         )
         .unwrap();
+    if input == "numbers" {
+        fs::write("original.json", &document).unwrap();
+    }
+    io::stdout().write_all(&document).unwrap();
     match code {
         0 if input == "mismatch" => Outcome::Error("synthetic-private-stderr".into()),
         0 => Outcome::Success(String::new()),
@@ -605,6 +617,18 @@ fn stalled_output(action: &str) {
     assert_eq!(c.starts(), if action == "cancel" { 3 } else { 2 });
 }
 
+fn numeric_round_trip() {
+    let mut c = Client::scheduled();
+    c.call(json!(1), "inspect", "numbers");
+    let reply = c.read();
+    let result = &reply["result"];
+    let original = fs::read_to_string(c.dir.path().join("original.json")).unwrap();
+    // Parsing the reference with the same decoder could hide rounding errors.
+    let expected = original.trim_end();
+    assert_eq!(result["content"][0]["text"].as_str().unwrap(), expected);
+    assert_eq!(result["structuredContent"].to_string(), expected);
+}
+
 fn presentation_boundary() {
     let mut c = Client::new();
     c.request("initialize", json!({"protocolVersion":"2025-11-25"}));
@@ -683,6 +707,7 @@ fn main() -> ExitCode {
             }
             adapters();
             outcomes();
+            numeric_round_trip();
             presentation_boundary();
             scheduling();
             eof();
