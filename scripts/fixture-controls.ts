@@ -16,8 +16,8 @@ assert(cache, 'Use a complete ZUNDER_FIXTURE_CACHE for the negative controls');
 const dir = mkdtempSync(join(tmpdir(), 'controls-'));
 const runner = resolve('scripts/check-fixtures.ts');
 
-function replay() {
-  const result = spawnSync(process.execPath, [runner], {
+function replay(...args: string[]) {
+  const result = spawnSync(process.execPath, [...args, runner], {
     cwd: dir,
     env: { ZUNDER_FIXTURE_CACHE: join(dir, 'cache') },
     encoding: 'utf8',
@@ -66,6 +66,29 @@ try {
       }
     });
   }
+  await test('snapshot keeps the opened file when its path is replaced', () => {
+    const preload = join(dir, 'replace.cjs');
+    writeFileSync(
+      preload,
+      `const fs = require('node:fs');
+const read = fs.readFileSync;
+let swapped = false;
+fs.readFileSync = (file, ...args) => {
+  const path = typeof file === 'number' ? fs.readlinkSync('/proc/self/fd/' + file) : file;
+  if (!swapped && String(path).endsWith('/forgemap.config.yaml')) {
+    swapped = true;
+    fs.renameSync(path, path + '.old');
+    fs.symlinkSync(process.cwd() + '/fixtures/releases.json', path);
+    console.log('replaced config');
+  }
+  return read(file, ...args);
+};
+require('node:module').syncBuiltinESMExports();`
+    );
+    const { status, stdout, stderr } = replay('--require', preload);
+    assert.ok(stdout.includes('replaced config'), stdout);
+    assert.equal(status, 0, stderr);
+  });
   await test('reject corrupt input before starting any case', () => {
     const name = 'gitignore-sync-x86_64-unknown-linux-musl.tar.gz';
     const file = join(dir, 'cache', name);

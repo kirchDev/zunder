@@ -9,7 +9,6 @@ import {
   openSync,
   fstatSync,
   readSync,
-  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -319,23 +318,32 @@ function snapshot(cwd: string) {
     string,
     { mode: string; content: ReturnType<typeof bytes> }
   >();
-  function visit(dir: string) {
-    for (const entry of readdirSync(join(cwd, dir))) {
-      if (!dir && entry === '.git') continue;
-      const path = join(dir, entry);
-      const full = join(cwd, path);
-      const stat = lstatSync(full);
-      if (stat.isDirectory()) visit(path);
-      else {
-        check(stat.isFile(), 'unexpected file type: ' + path);
+  function visit(full: string, path: string) {
+    const fd = openSync(
+      full,
+      constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK
+    );
+    try {
+      const stat = fstatSync(fd);
+      if (stat.isDirectory()) {
+        // Keep descendants relative to the opened directory across renames.
+        const dir = '/proc/self/fd/' + fd;
+        for (const entry of readdirSync(dir)) {
+          if (!path && entry === '.git') continue;
+          visit(join(dir, entry), join(path, entry));
+        }
+      } else {
+        check(path && stat.isFile(), 'unexpected file type: ' + path);
         files.set(path, {
           mode: (stat.mode & 0o7777).toString(8),
-          content: bytes(readFileSync(full))
+          content: bytes(readFileSync(fd))
         });
       }
+    } finally {
+      closeSync(fd);
     }
   }
-  visit('');
+  visit(cwd, '');
   return files;
 }
 

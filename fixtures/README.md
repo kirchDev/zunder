@@ -1,8 +1,8 @@
 # Pre-migration behavior fixtures
 
-Run `pnpm check:fixtures` on x86_64 Linux with Git and Node 24. The same
-task runs at the end of `pnpm check`. It reads the expectations and leaves
-the checkout untouched. A missing target or unsupported host fails the gate.
+Run `pnpm check:fixtures` on x86_64 Linux with Git, Node 24 and `/proc` mounted.
+The same task runs at the end of `pnpm check`. It reads expectations and
+leaves the checkout untouched. A missing target or unsupported host fails the gate.
 
 ## Sources
 
@@ -54,7 +54,9 @@ in this release. Gitignore-sync has no MCP server.
 With a complete cache, run `node scripts/fixture-controls.ts` to check a
 clean replay and independent failures for altered output, status, file
 changes, MCP reply, missing transcript, member mode and a corrupt archive.
-The controls modify disposable copies only.
+Another control replaces a file with a symlink mid-read and checks that the
+snapshot retains the original contents. The controls modify disposable
+copies only.
 
 ## Deliberate refresh
 
