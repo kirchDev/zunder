@@ -5,12 +5,14 @@ use zunder::{App, Outcome};
 
 #[derive(Subcommand, Debug, PartialEq)]
 enum Tool {
+    #[command(short_flag = 's')]
     Select {
         #[arg(allow_hyphen_values = true)]
         name: OsString,
         #[command(subcommand)]
         action: Action,
     },
+    #[command(short_flag = 'p', short_flag_alias = 'P')]
     Pass {
         #[arg(allow_hyphen_values = true)]
         values: Vec<OsString>,
@@ -36,11 +38,17 @@ enum Tool {
         #[command(subcommand)]
         action: Option<Action>,
     },
+    #[command(short_flag = 'o')]
     Options {
         #[arg(long, num_args = 1.., allow_hyphen_values = true, value_terminator = "end")]
         include: Vec<OsString>,
         #[command(subcommand)]
         action: Option<Action>,
+    },
+    #[command(short_flag = 'n')]
+    Nested {
+        #[command(subcommand)]
+        command: Nested,
     },
     #[command(allow_missing_positional = true)]
     Pair {
@@ -49,8 +57,20 @@ enum Tool {
         #[command(subcommand)]
         action: Option<Action>,
     },
+    #[command(short_flag = 'b')]
     Bulk {
         names: Vec<OsString>,
+        #[command(subcommand)]
+        action: Option<Action>,
+    },
+}
+
+#[derive(Subcommand, Debug, PartialEq)]
+enum Nested {
+    #[command(short_flag = 'p')]
+    Pass {
+        #[arg(allow_hyphen_values = true)]
+        values: Vec<OsString>,
         #[command(subcommand)]
         action: Option<Action>,
     },
@@ -67,9 +87,9 @@ enum Action {
     },
 }
 
-fn compare(args: &[OsString], format: &str, verbose: u8) {
-    // Use clap directly for command selection and raw values. Its global
-    // propagation keeps only one level's counts, so check those separately.
+fn compare(args: &[OsString], format: &str, verbose: Option<u8>) {
+    // Override the native count when verbosity spans levels. Clap's global
+    // propagation only keeps one level's occurrences.
     let native = Tool::augment_subcommands(Command::new("probe"))
         .arg(
             Arg::new("zunder.json")
@@ -86,6 +106,7 @@ fn compare(args: &[OsString], format: &str, verbose: u8) {
         )
         .try_get_matches_from(args)
         .unwrap_or_else(|e| panic!("{args:?}: {e}"));
+    let verbose = verbose.unwrap_or_else(|| native.get_count("verbose"));
     let expected = Tool::from_arg_matches(&native).unwrap();
     let mut err = Vec::new();
     let app = App::new("probe", "1", |cmd: Tool, g| {
@@ -133,7 +154,7 @@ fn command_names_and_flags_owned_by_values_match_native_clap() {
             .chain(args.split_whitespace())
             .map(OsString::from)
             .collect::<Vec<_>>();
-        compare(&argv, format, verbose);
+        compare(&argv, format, Some(verbose));
     }
 }
 
@@ -152,7 +173,7 @@ fn hyphenated_values_preserve_non_utf8_bytes() {
                 "list".into(),
             ],
             "human",
-            1,
+            Some(1),
         );
     }
 }
@@ -160,6 +181,8 @@ fn hyphenated_values_preserve_non_utf8_bytes() {
 #[test]
 fn hyphenated_positional_keeps_nested_constraints_and_settings() {
     for args in [
+        "--json -sv list --plain",
+        "-sv list --plain --json",
         "--json select --cache list --plain",
         "select --cache list --plain --json",
         "select --cache list --envelope",
@@ -246,4 +269,51 @@ fn copied_format_value_cannot_select_a_command() {
         Vec::new(),
     );
     assert_eq!(status, ExitCode::SUCCESS);
+}
+
+#[test]
+fn short_command_clusters_match_native_clap() {
+    for args in [
+        "-p -v list",
+        "-pv list",
+        "-px list",
+        "-pv list --json",
+        "-Pvv list",
+        "-vpx list",
+        "-vpv list",
+        "-v -pv list --json",
+        "-p-x list",
+        "-sv list",
+        "-sv list --verbose",
+        "-bv list",
+        "-ovv list",
+        "-npv list",
+        "-n -px list",
+        "-np -v list",
+    ] {
+        let argv = ["probe"]
+            .into_iter()
+            .chain(args.split_whitespace())
+            .map(OsString::from)
+            .collect::<Vec<_>>();
+        compare(&argv, "human", None);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn short_commands_preserve_non_utf8_clusters() {
+    use std::os::unix::ffi::OsStringExt;
+
+    for cluster in [b"-p\xff".as_slice(), b"-px\xff", b"-npv\xff"] {
+        compare(
+            &[
+                "probe".into(),
+                OsString::from_vec(cluster.to_vec()),
+                "list".into(),
+            ],
+            "human",
+            None,
+        );
+    }
 }
