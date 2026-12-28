@@ -68,6 +68,9 @@ impl<C: Config> Loaded<C> {
             Value::Option(Some(inner)) | Value::Newtype(inner) => {
                 return self.record(inner, raw, path, source, file);
             }
+            // Serde accepts positional structs, but their indices cannot
+            // identify the named fields whose origins we need to record.
+            Value::Map(_) if matches!(raw, Some(Value::Seq(_))) => return Err(()),
             Value::Map(map) if !map.is_empty() => {
                 for (key, child) in map {
                     let Value::String(name) = key else {

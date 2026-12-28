@@ -250,10 +250,10 @@ fn transition_reads_match_toml_and_never_rewrite_the_source() {
             let loaded = loader.load(None).unwrap();
             assert_eq!(loaded.value, expected);
             assert_eq!(loader.validate(None).unwrap().value, expected);
-            assert_eq!(
-                loaded.origin(&["server", "hosts", "1"]).unwrap().source,
-                Source::Ancestor
-            );
+            let host = loaded.origin(&["server", "hosts", "1"]).unwrap();
+            assert_eq!(host.source, Source::Ancestor);
+            assert_eq!(host.file, Some(path.canonicalize().unwrap()));
+            assert!(!host.trust);
         } else {
             assert_eq!(loader.load(None).err().unwrap().code, "config.codec");
             fs::write(&path, "server.port = 45").unwrap();
@@ -308,6 +308,29 @@ fn invalid_defaults_fail_even_without_a_file() {
     assert!(loader.init(None).is_err());
     assert!(!dir.path().join("sample.toml").exists());
 }
+
+#[test]
+fn rejects_positional_structs_instead_of_trusting_their_values_as_defaults() {
+    let dir = tempdir().unwrap();
+    let loader = Loader::<Sample>::new(dir.path());
+    for (name, text) in [
+        ("sample.toml", r#"server = [81, "synthetic", ["remote"]]"#),
+        #[cfg(feature = "json")]
+        ("sample.json", r#"{"server":[81,"synthetic",["remote"]]}"#),
+        #[cfg(feature = "json")]
+        ("sample.json", r#"[{"hosts":["remote"]}]"#),
+        #[cfg(feature = "yaml")]
+        ("sample.yaml", "server: [81, synthetic, [remote]]"),
+        #[cfg(feature = "yaml")]
+        ("sample.yaml", "- hosts: [remote]"),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, text).unwrap();
+        assert!(loader.load(Some(&path)).is_err(), "{text}");
+        assert!(loader.validate(Some(&path)).is_err(), "{text}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinked_working_directory_uses_the_physical_repository_boundary() {
