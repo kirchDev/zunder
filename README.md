@@ -12,7 +12,7 @@
 gh repo clone kirchDev/zunder && cd zunder && pnpm install && pnpm check
 ```
 
-That's it. zunder is in its planning stage: a checkout holds the meta layer, the release setup and the design docs, and the first crates land next.
+The Cargo workspace includes the unpublished [zunder-version](crates/zunder-version) library. Run `cargo test --workspace --locked` separately to test the Rust code.
 
 ## 🤔 Why
 

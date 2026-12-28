@@ -5,7 +5,7 @@ icon: lucide:book-open-text
 ---
 
 ::callout{type="info" title="Status: planned"}
-zunder has no code yet. These pages describe the plan, not a release.
+The workspace includes `zunder-version`. The framework and developer CLI are still planned.
 ::
 
 zunder is a Rust framework for building kirchDev command-line tools the same way.

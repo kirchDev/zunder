@@ -1,0 +1,6 @@
+[workspace]
+members = ["crates/zunder-version"]
+resolver = "3"
+
+[profile.release]
+panic = "abort"
