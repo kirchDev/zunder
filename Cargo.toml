@@ -7,6 +7,7 @@ members = [
   "crates/zunder-output",
   "crates/zunder-platform",
   "crates/zunder-term",
+  "crates/zunder-update",
   "crates/zunder-version"
 ]
 resolver = "3"
