@@ -97,9 +97,16 @@ impl Mcp<'_> {
                 json!({"name":self.read,"arguments":self.arguments}),
             )?;
             let result = &call["result"];
+            let text = match result["content"].as_array().map(Vec::as_slice) {
+                Some([item]) if item["type"] == "text" => item["text"]
+                    .as_str()
+                    .and_then(|s| serde_json::from_str::<Value>(s).ok()),
+                _ => None,
+            };
             if result["isError"] != false
                 || result["_meta"]["exitCode"] != 0
-                || result["structuredContent"] != self.expected
+                || result.get("structuredContent") != Some(&self.expected)
+                || text.as_ref() != Some(&self.expected)
             {
                 return Err(Fault::Protocol("tools/call"));
             }
@@ -110,7 +117,8 @@ impl Mcp<'_> {
                 "tools/call",
                 json!({"name":"unregistered","arguments":{}}),
             )?;
-            if rejected["error"]["code"] != -32602 {
+            let error = &rejected["error"];
+            if error["code"] != -32602 || !error["message"].is_string() {
                 return Err(Fault::Protocol("unknown tool"));
             }
             let end = session.finish()?;
