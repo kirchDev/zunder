@@ -238,7 +238,7 @@ fn incomplete_runs_fail_and_the_next_case_is_clean() {
     case.env
         .insert("MARKER".into(), marker.to_str().unwrap().into());
     for (script, expected) in [
-        ("touch abandoned; kill -INT $$", Fault::Interrupted),
+        ("touch abandoned; kill -KILL $$", Fault::Interrupted),
         ("touch abandoned; sleep 20", Fault::Timeout),
         ("head -c 1048577 /dev/zero", Fault::Capture),
         ("ln -s /dev/null unexpected", Fault::Capture),
