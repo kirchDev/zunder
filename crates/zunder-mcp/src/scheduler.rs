@@ -25,15 +25,14 @@ struct Running {
     cancelled: Arc<AtomicBool>,
 }
 
-struct State<W> {
+struct State {
     waiting: VecDeque<Call>,
     running: Vec<Running>,
-    output: W,
     closed: bool,
     write_error: Option<io::Error>,
 }
 
-impl<W: Write> State<W> {
+impl State {
     fn cancel(&mut self, id: Option<&Value>) {
         self.waiting
             .retain(|call| id.is_some_and(|id| *id != call.id));
@@ -46,19 +45,11 @@ impl<W: Write> State<W> {
             self.closed = true;
         }
     }
-
-    fn reply(&mut self, reply: Value) {
-        if !self.closed
-            && let Err(e) = send(&mut self.output, reply)
-        {
-            self.write_error = Some(e);
-            self.cancel(None);
-        }
-    }
 }
 
 pub(crate) struct Scheduler<W> {
-    state: Mutex<State<W>>,
+    state: Mutex<State>,
+    output: Mutex<W>,
     ready: Condvar,
 }
 
@@ -68,10 +59,10 @@ impl<W: Write + Send> Scheduler<W> {
             state: Mutex::new(State {
                 waiting: VecDeque::new(),
                 running: Vec::new(),
-                output,
                 closed: false,
                 write_error: None,
             }),
+            output: Mutex::new(output),
             ready: Condvar::new(),
         };
         let result = thread::scope(|scope| {
@@ -97,9 +88,24 @@ impl<W: Write + Send> Scheduler<W> {
     }
 
     pub fn reply(&self, reply: Value) -> io::Result<()> {
-        let mut state = self.state.lock().unwrap();
-        state.reply(reply);
-        if state.closed {
+        self.write_reply(reply, None)
+    }
+
+    fn write_reply(&self, reply: Value, cancelled: Option<&AtomicBool>) -> io::Result<()> {
+        // A slow reader must not prevent cancellation. Recheck after waiting
+        // for the writer, then finish the frame even if cancellation arrives.
+        let mut output = self.output.lock().unwrap();
+        if self.state.lock().unwrap().closed {
+            return Err(io::ErrorKind::BrokenPipe.into());
+        }
+        if cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed)) {
+            return Ok(());
+        }
+        if let Err(err) = send(&mut *output, reply) {
+            let mut state = self.state.lock().unwrap();
+            state.write_error = Some(err);
+            state.cancel(None);
+            self.ready.notify_all();
             return Err(io::ErrorKind::BrokenPipe.into());
         }
         Ok(())
@@ -154,11 +160,12 @@ impl<W: Write + Send> Scheduler<W> {
                 }
                 Err(_) => failure("Command failed. It may have had effects."),
             };
+            if !cancelled.load(Ordering::Relaxed) {
+                let reply = server.result(&call.id, result, call.modern);
+                let _ = self.write_reply(reply, Some(&cancelled));
+            }
             state = self.state.lock().unwrap();
             state.running.retain(|c| c.id != call.id);
-            if !cancelled.load(Ordering::Relaxed) {
-                state.reply(server.result(&call.id, result, call.modern));
-            }
         }
     }
 }

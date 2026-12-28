@@ -68,6 +68,15 @@ fn child() -> ExitCode {
     App::new("sample", "1", handle).run()
 }
 
+fn wait_for_release(input: &str) {
+    fs::write(input, []).unwrap();
+    let start = std::time::Instant::now();
+    while !std::path::Path::new(&format!("{input}.go")).exists() {
+        assert!(start.elapsed() < Duration::from_secs(12));
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
     let Cli::Inspect {
         label,
@@ -98,12 +107,7 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
     if input.starts_with("wait-") {
         let lock = fs::File::create(format!("{input}.lock")).unwrap();
         lock.lock().unwrap();
-        fs::write(&input, []).unwrap();
-        let start = std::time::Instant::now();
-        while !std::path::Path::new(&format!("{input}.go")).exists() {
-            assert!(start.elapsed() < Duration::from_secs(12));
-            thread::sleep(Duration::from_millis(5));
-        }
+        wait_for_release(&input);
         fs::write(format!("{input}.done"), []).unwrap();
     }
     if input == "limit" || input == "over" {
@@ -519,6 +523,17 @@ fn eof() {
 
     // The local read owns this lock until stopped. Wait for EOF cancellation
     // before allowing the other children to finish.
+    wait_for_local_stop(&c);
+    c.release("wait-remote");
+    c.release("wait-change");
+    assert!(c.server.wait().unwrap().success());
+    c.barrier("wait-change.done");
+    c.barrier("wait-remote.done");
+    assert_eq!(c.starts(), 3);
+    assert!(!c.dir.path().join("wait-local.done").exists());
+}
+
+fn wait_for_local_stop(c: &Client) {
     let marker = fs::File::options()
         .read(true)
         .write(true)
@@ -529,13 +544,65 @@ fn eof() {
         assert!(start.elapsed() < Duration::from_secs(5));
         thread::sleep(Duration::from_millis(5));
     }
-    c.release("wait-remote");
-    c.release("wait-change");
+}
+
+// Stall the next complete reply independently of the OS pipe capacity.
+struct GatedOutput;
+
+impl Write for GatedOutput {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if fs::remove_file("stall").is_ok() {
+            wait_for_release("writing");
+            if std::path::Path::new("fail").exists() {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+        }
+        io::stdout().write(bytes)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        io::stdout().flush()
+    }
+}
+
+fn stalled_output(action: &str) {
+    let mut c = Client::scheduled();
+    c.call(json!(0), "inspect", "wait-local");
+    c.call(json!(1), "change", "wait-first");
+    c.call(json!(2), "change", "queued");
+    c.barrier("wait-local");
+    c.barrier("wait-first");
+    c.request("ping", json!({}));
+    fs::write(c.dir.path().join("stall"), []).unwrap();
+    c.release("wait-first");
+    c.barrier("writing");
+    assert_eq!(c.starts(), 2);
+
+    match action {
+        "cancel" => {
+            c.cancel(json!(2));
+            c.cancel(json!(0));
+        }
+        "eof" => drop(c.server.stdin.take()),
+        "fail" => {
+            fs::write(c.dir.path().join("fail"), []).unwrap();
+            c.release("writing");
+        }
+        _ => unreachable!(),
+    }
+    // The local child releases its lock only after cancellation is processed.
+    wait_for_local_stop(&c);
+    if action != "fail" {
+        c.release("writing");
+        assert_eq!(c.read()["id"], 1);
+    }
+    if action == "cancel" {
+        c.call(json!(3), "change", "later");
+        assert_eq!(c.read()["id"], 3);
+    }
+    drop(c.server.stdin.take());
     assert!(c.server.wait().unwrap().success());
-    c.barrier("wait-change.done");
-    c.barrier("wait-remote.done");
-    assert_eq!(c.starts(), 3);
-    assert!(!c.dir.path().join("wait-local.done").exists());
+    assert_eq!(c.starts(), if action == "cancel" { 3 } else { 2 });
 }
 
 fn presentation_boundary() {
@@ -586,13 +653,17 @@ fn main() -> ExitCode {
                     ..LOCAL
                 },
             ];
-            Server {
+            let result = Server {
                 name: "sample",
                 version: "1",
                 tools: &tools,
             }
-            .serve(io::stdin().lock(), io::stdout())
-            .unwrap();
+            .serve(io::stdin().lock(), GatedOutput);
+            if std::path::Path::new("fail").exists() {
+                assert_eq!(result.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+            } else {
+                result.unwrap();
+            }
             ExitCode::SUCCESS
         }
         Some("serve") => {
@@ -607,6 +678,9 @@ fn main() -> ExitCode {
         }
         Some("inspect" | "private") => child(),
         _ => {
+            for action in ["cancel", "eof", "fail"] {
+                stalled_output(action);
+            }
             adapters();
             outcomes();
             presentation_boundary();
