@@ -110,13 +110,13 @@ impl<'a, C: Subcommand> App<'a, C> {
         stderr: impl Write,
     ) -> ExitCode {
         let mut tool = self.command;
+        if self.short_version {
+            tool = tool.propagate_version(true);
+        }
         self.command = globals::install(
             zunder_output::with_output(tool.clone()),
             &globals::flags(self.short_version),
         );
-        if self.short_version {
-            self.command = self.command.propagate_version(true);
-        }
         if let Err(message) = validate(&self.command, &Inherited::default(), &mut tool)
             .and_then(|ids| ids.check_groups(tool))
         {

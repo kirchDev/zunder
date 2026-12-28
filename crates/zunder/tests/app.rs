@@ -803,3 +803,27 @@ fn field_groups_cannot_shadow_registered_globals() {
         "zunder.json",
     );
 }
+
+#[test]
+fn nested_propagation_can_inherit_the_root_version() {
+    #[derive(Subcommand)]
+    enum Tool {
+        #[command(subcommand, propagate_version = true)]
+        Repo(Action),
+    }
+    #[derive(Subcommand)]
+    enum Action {
+        List,
+    }
+    let app = || {
+        App::new("demo", "1.0", |Tool::Repo(Action::List), _| {
+            Outcome::Success("listed".into())
+        })
+        .short_version()
+        .builtin(zunder::Builtin::Info, |_, _| {
+            Outcome::Success("info".into())
+        })
+    };
+    assert_eq!(capture(app(), &["demo", "repo", "list"]).1, "listed");
+    assert_eq!(capture(app(), &["demo", "info"]).1, "info");
+}
