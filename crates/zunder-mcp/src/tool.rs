@@ -22,7 +22,8 @@ pub enum Kind {
     Count(&'static str),
     /// Include the flag only for true.
     Flag(&'static str),
-    /// A nonempty string after the option terminator.
+    /// A nonempty string after the option terminator. Only trailing
+    /// optional positional arguments may be omitted.
     Positional,
 }
 
@@ -43,6 +44,17 @@ pub struct Tool {
 }
 
 impl Tool {
+    fn positional_dependencies(&self) -> impl Iterator<Item = (&Param, &Param)> {
+        let positions = self
+            .params
+            .iter()
+            .filter(|p| matches!(p.kind, Kind::Positional));
+        positions
+            .clone()
+            .zip(positions.skip(1))
+            .filter(|(previous, _)| !previous.required)
+    }
+
     pub(crate) fn describe(&self) -> Value {
         let mut properties = Map::new();
         let mut required = Vec::new();
@@ -65,7 +77,7 @@ impl Tool {
             } => (false, destructive, idempotent, open_world),
             other => (true, false, true, other == Effect::Remote),
         };
-        json!({
+        let mut tool = json!({
             "name": self.name,
             "description": self.description,
             "inputSchema": {
@@ -80,7 +92,11 @@ impl Tool {
                 "idempotentHint":idempotent,
                 "openWorldHint":open_world
             }
-        })
+        });
+        for (previous, current) in self.positional_dependencies() {
+            tool["inputSchema"]["dependentRequired"][current.name] = json!([previous.name]);
+        }
+        tool
     }
 
     pub(crate) fn arguments(
@@ -93,6 +109,11 @@ impl Tool {
                 .any(|key| !self.params.iter().any(|p| p.name == key))
         {
             return Err("Unknown argument or command");
+        }
+        for (previous, current) in self.positional_dependencies() {
+            if values.contains_key(current.name) && !values.contains_key(previous.name) {
+                return Err("Cannot skip a positional argument");
+            }
         }
         let mut args: Vec<_> = self
             .command

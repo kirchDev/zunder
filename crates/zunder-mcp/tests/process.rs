@@ -43,6 +43,25 @@ const LOCAL: Tool = Tool {
     params: PARAMS,
 };
 
+const RANGE: Tool = Tool {
+    name: "range",
+    description: "Inspect a range",
+    command: &["range"],
+    effect: Effect::Local,
+    params: &[
+        Param {
+            name: "start",
+            kind: Kind::Positional,
+            required: false,
+        },
+        Param {
+            name: "end",
+            kind: Kind::Positional,
+            required: false,
+        },
+    ],
+};
+
 #[derive(clap::Subcommand)]
 enum Cli {
     Inspect {
@@ -53,6 +72,10 @@ enum Cli {
         #[arg(long)]
         check: bool,
         input: String,
+    },
+    Range {
+        start: Option<String>,
+        end: Option<String>,
     },
     Private,
 }
@@ -78,6 +101,12 @@ fn wait_for_release(input: &str) {
 }
 
 fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
+    if let Cli::Range { start, end } = cmd {
+        let data = json!({"start": start, "end": end});
+        return Outcome::Success(
+            json!({"command":"range","data":data,"ok":true,"schemaVersion":1}).to_string(),
+        );
+    }
     let Cli::Inspect {
         label,
         count,
@@ -308,7 +337,11 @@ fn adapters() {
         }
         let list = c.request("tools/list", params.clone());
         let tools = list["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 1);
+        assert_eq!(tools.len(), 2);
+        assert_eq!(tools[1]["name"], "range");
+        let range = &tools[1]["inputSchema"];
+        assert_eq!(range["required"], json!([]));
+        assert_eq!(range["dependentRequired"], json!({"end":["start"]}));
         assert_eq!(tools[0]["name"], "inspect");
         assert!(tools[0].get("outputSchema").is_none());
         let schema = &tools[0]["inputSchema"];
@@ -368,6 +401,30 @@ fn adapters() {
     );
     assert_eq!(r["result"]["structuredContent"]["data"]["label"], "legacy");
     assert_eq!(c.starts(), 4);
+}
+
+fn optional_positionals() {
+    let mut c = Client::new();
+    c.request("initialize", json!({"protocolVersion":"2025-11-25"}));
+    let reply = c.request(
+        "tools/call",
+        json!({"name":"range","arguments":{"end":"tip"}}),
+    );
+    assert_eq!(reply["result"]["isError"], true, "{reply}");
+    assert_eq!(c.starts(), 0);
+
+    for (args, expected) in [
+        (json!({}), json!({"start":null,"end":null})),
+        (json!({"start":"base"}), json!({"start":"base","end":null})),
+        (
+            json!({"end":"tip","start":"base"}),
+            json!({"start":"base","end":"tip"}),
+        ),
+    ] {
+        let reply = c.request("tools/call", json!({"name":"range","arguments":args}));
+        assert_eq!(reply["result"]["structuredContent"]["data"], expected);
+    }
+    assert_eq!(c.starts(), 3);
 }
 
 fn outcomes() {
@@ -775,14 +832,15 @@ fn main() -> ExitCode {
             Server {
                 name: "sample",
                 version: "1",
-                tools: &[LOCAL],
+                tools: &[LOCAL, RANGE],
             }
             .serve(io::stdin().lock(), io::stdout())
             .unwrap();
             ExitCode::SUCCESS
         }
-        Some("inspect" | "private") => child(),
+        Some("inspect" | "range" | "private") => child(),
         _ => {
+            optional_positionals();
             for action in ["cancel", "eof", "fail"] {
                 stalled_output(action);
             }
