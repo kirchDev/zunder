@@ -1,0 +1,12 @@
+[package]
+name = "zunder-platform"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["event", "fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Pipes"] }

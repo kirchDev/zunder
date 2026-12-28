@@ -62,3 +62,6 @@ pub use writer::{CheckedWriter, Delivery, Stream};
 
 mod interrupt;
 pub use interrupt::{Group, GroupEnd, InstallError, Interrupt, InterruptGuard, Interrupted};
+
+mod report;
+pub use report::{Level, ReportOptions, Reporter};

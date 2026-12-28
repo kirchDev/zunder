@@ -2,6 +2,7 @@
 members = [
   "crates/zunder-diagnostic",
   "crates/zunder-output",
+  "crates/zunder-platform",
   "crates/zunder-term",
   "crates/zunder-version"
 ]
