@@ -36,5 +36,6 @@ zunder is the Rust framework kirchDev command-line tools are built on. The Node 
 
 ## Agent setup
 
-- **Change `.tituskirch-skills.json` through the `configure-tituskirch-skills` skill**; its `syncTemplate` record belongs to `sync-template`. The skills are installed with `pnpm dlx skills add TitusKirch/skills`, never vendored; `pnpm skills:update` refreshes the project-scoped ones.
+- **Use the [TitusKirch skills](https://github.com/TitusKirch/skills) defaults.** Run `update-tituskirch-skills` for configuration changes. The `sync-template` skill tracks the scaffold version and local deviations in `.tituskirch-skills.records.json`.
+- Install the skills with `pnpm dlx skills add TitusKirch/skills`. Run `pnpm skills:update` to refresh project-scoped skills. Keep installed skills out of Git.
 - **`.claude/settings.local.json` holds per-machine overrides** and is gitignored.

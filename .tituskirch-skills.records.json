@@ -1,17 +1,5 @@
 {
-  "$schema": "https://raw.githubusercontent.com/TitusKirch/skills/main/tituskirch-skills.schema.json",
-  "language": "en",
-  "verify": "pnpm check",
-  "trustedBots": [
-    {
-      "id": 287319172,
-      "login": "kirchdev-release[bot]"
-    },
-    {
-      "id": 49699333,
-      "login": "dependabot[bot]"
-    }
-  ],
+  "$schema": "https://raw.githubusercontent.com/TitusKirch/skills/main/tituskirch-skills.records.schema.json",
   "syncTemplate": {
     "tag": "v0.6.0",
     "deviations": [
@@ -64,76 +52,5 @@
         "revision": "v0.6.0"
       }
     ]
-  },
-  "commit": {
-    "language": "en",
-    "scopes": "auto"
-  },
-  "pr": {
-    "base": "dev",
-    "title": {
-      "convention": "conventional"
-    }
-  },
-  "release": {
-    "promote": "auto",
-    "stages": ["dev", "main"],
-    "timeout": 600
-  },
-  "mergeDeps": {
-    "merge": "grouped"
-  },
-  "pruneBranches": {
-    "age": 90,
-    "protect": []
-  },
-  "issue": {
-    "tracker": "github",
-    "title": {
-      "convention": "plain"
-    },
-    "labels": {
-      "exclude": ["stack:*", "autorelease:*", "dependencies"]
-    },
-    "github": {
-      "template": null
-    }
-  },
-  "docs": {
-    "render": "duxt"
-  },
-  "work": {
-    "tracker": "github",
-    "cap": 12,
-    "branch": "worktree",
-    "parallel": true,
-    "concurrency": 12,
-    "labels": {
-      "repo": false
-    },
-    "review": {
-      "maxRounds": 3
-    },
-    "priorityLabels": [
-      "priority: urgent",
-      "priority: high",
-      "priority: medium",
-      "priority: low"
-    ]
-  },
-  "profiles": {
-    "parallel": {
-      "work": {
-        "parallel": true,
-        "concurrency": 4
-      }
-    },
-    "parallel-worktree": {
-      "work": {
-        "concurrency": 8,
-        "branch": "worktree",
-        "parallel": true
-      }
-    }
   }
 }
