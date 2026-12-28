@@ -851,3 +851,56 @@ fn nested_propagation_can_inherit_the_root_version() {
     assert_eq!(capture(app(), &["demo", "repo", "list"]).1, "listed");
     assert_eq!(capture(app(), &["demo", "info"]).1, "info");
 }
+
+#[test]
+fn completed_status_survives_closed_stdout_but_not_other_delivery_errors() {
+    use std::io::{self, ErrorKind, Write};
+
+    struct Sink {
+        kind: ErrorKind,
+        on_flush: bool,
+    }
+
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            if self.on_flush {
+                Ok(bytes.len())
+            } else {
+                Err(self.kind.into())
+            }
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Err(self.kind.into())
+        }
+    }
+
+    for on_flush in [false, true] {
+        let closed = || Sink {
+            kind: ErrorKind::BrokenPipe,
+            on_flush,
+        };
+        let args = ["demo", "check"];
+        for (outcome, code) in [
+            (Outcome::Success("done".into()), 0),
+            (Outcome::Finding("drift".into()), 1),
+        ] {
+            let app = App::new("demo", "1.0", |_: Tool, _| outcome);
+            assert_eq!(
+                app.run_from(args, closed(), Vec::new()),
+                ExitCode::from(code)
+            );
+        }
+        let denied = Sink {
+            kind: ErrorKind::PermissionDenied,
+            on_flush,
+        };
+        let app = App::new("demo", "1.0", |_: Tool, _| Outcome::Success("done".into()));
+        assert_eq!(app.run_from(args, denied, Vec::new()), ExitCode::from(2));
+        let abort = App::new("demo", "1.0", |_: Tool, _| Outcome::Abort("stop".into()));
+        assert_eq!(
+            abort.run_from(args, Vec::new(), closed()),
+            ExitCode::from(2)
+        );
+    }
+}

@@ -3,6 +3,7 @@
 use std::{collections::HashSet, ffi::OsString, io::Write, process::ExitCode};
 
 use clap::{Arg, ArgGroup, ArgMatches, Command, Id, Subcommand};
+use zunder_term::{CheckedWriter, Stream};
 
 /// Completed results go to stdout. Errors and handled aborts go to stderr.
 /// Payloads are written verbatim, including any final newline.
@@ -15,12 +16,16 @@ pub enum Outcome {
 
 impl Outcome {
     fn render(self, mut stdout: impl Write, mut stderr: impl Write) -> ExitCode {
-        let (code, result) = match self {
-            Self::Success(text) => (0, stdout.write_all(text.as_bytes())),
-            Self::Finding(text) => (1, stdout.write_all(text.as_bytes())),
-            Self::Error(text) => (2, stderr.write_all(text.as_bytes())),
-            Self::Abort(text) => (130, stderr.write_all(text.as_bytes())),
+        let (code, text, stream, sink): (_, _, _, &mut dyn Write) = match self {
+            Self::Success(text) => (0, text, Stream::Stdout, &mut stdout),
+            Self::Finding(text) => (1, text, Stream::Stdout, &mut stdout),
+            Self::Error(text) => (2, text, Stream::Stderr, &mut stderr),
+            Self::Abort(text) => (130, text, Stream::Stderr, &mut stderr),
         };
+        let mut writer = CheckedWriter::new(stream, sink);
+        let result = writer
+            .write_all(text.as_bytes())
+            .and_then(|_| writer.flush());
         ExitCode::from(if result.is_ok() { code } else { 2 })
     }
 }
