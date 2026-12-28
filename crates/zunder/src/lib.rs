@@ -2,7 +2,7 @@
 
 use std::{ffi::OsString, io::Write, process::ExitCode};
 
-use clap::{ArgMatches, Command, Subcommand};
+use clap::{Arg, ArgMatches, Command, Subcommand};
 
 /// Completed results go to stdout. Errors and handled aborts go to stderr.
 /// Payloads are written verbatim, including any final newline.
@@ -113,7 +113,7 @@ impl<'a, C: Subcommand> App<'a, C> {
         if self.short_version {
             self.command = self.command.propagate_version(true);
         }
-        if let Err(message) = validate(&self.command, self.short_version) {
+        if let Err(message) = validate(&self.command, self.short_version, &[]) {
             return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
         }
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
@@ -159,7 +159,7 @@ fn registered_subcommand(matches: &ArgMatches) -> Option<(&str, &ArgMatches)> {
 }
 
 // clap's debug assertions do not protect optimized binaries.
-fn validate(command: &Command, propagate_version: bool) -> Result<(), String> {
+fn validate(command: &Command, propagate_version: bool, inherited: &[&Arg]) -> Result<(), String> {
     use std::collections::HashSet;
     let mut names = HashSet::new();
     let mut ids = HashSet::new();
@@ -181,7 +181,7 @@ fn validate(command: &Command, propagate_version: bool) -> Result<(), String> {
         add("--version".into())?;
         add("-V".into())?;
     }
-    for arg in command.get_arguments() {
+    for arg in inherited.iter().copied().chain(command.get_arguments()) {
         for long in arg
             .get_long()
             .into_iter()
@@ -203,6 +203,8 @@ fn validate(command: &Command, propagate_version: bool) -> Result<(), String> {
     if !command.is_disable_help_subcommand_set() {
         names.insert("help");
     }
+    let mut globals = inherited.to_vec();
+    globals.extend(command.get_arguments().filter(|arg| arg.is_global_set()));
     for child in command.get_subcommands() {
         for name in std::iter::once(child.get_name()).chain(child.get_all_aliases()) {
             if !names.insert(name) {
@@ -223,7 +225,7 @@ fn validate(command: &Command, propagate_version: bool) -> Result<(), String> {
         {
             add(format!("-{short}"))?;
         }
-        validate(child, propagate_version)?;
+        validate(child, propagate_version, &globals)?;
     }
     Ok(())
 }

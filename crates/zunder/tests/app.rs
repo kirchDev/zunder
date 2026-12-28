@@ -411,3 +411,57 @@ fn separator_forwards_registered_names_as_external_data() {
         );
     }
 }
+
+#[test]
+fn inherited_global_collisions_block_the_whole_tree() {
+    #[derive(Subcommand)]
+    enum Tool<C: Subcommand> {
+        Repo {
+            #[arg(
+                long = "target",
+                alias = "dest",
+                short = 't',
+                short_alias = 'd',
+                global = true
+            )]
+            parent: Option<String>,
+            #[command(subcommand)]
+            action: C,
+        },
+    }
+    #[derive(Subcommand)]
+    enum Direct {
+        List {
+            #[arg(long = "target")]
+            child: Option<String>,
+        },
+    }
+    #[derive(Subcommand)]
+    enum Alias {
+        List {
+            #[arg(long = "dest")]
+            child: Option<String>,
+        },
+    }
+    #[derive(Subcommand)]
+    enum Short {
+        List {
+            #[arg(short = 'd')]
+            child: Option<String>,
+        },
+    }
+    fn check<C: Subcommand>(flag: &str) {
+        for args in [
+            &["demo", "repo", flag, "production", "list"][..],
+            &["demo", "repo", "list", flag, "production"],
+            &["demo", "info"],
+        ] {
+            let app = App::new("demo", "1.0", |_: Tool<C>, _| panic!("domain {args:?}"))
+                .builtin(zunder::Builtin::Info, |_, _| panic!("built-in {args:?}"));
+            rejected(app, args, flag);
+        }
+    }
+    check::<Direct>("--target");
+    check::<Alias>("--dest");
+    check::<Short>("-d");
+}
