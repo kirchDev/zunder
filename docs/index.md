@@ -4,8 +4,8 @@ description: 'zunder is the planned Rust framework that every kirchDev command-l
 icon: lucide:book-open-text
 ---
 
-::callout{type="info" title="Status: planned"}
-zunder has no code yet. These pages describe the plan, not a release.
+::callout{type="info" title="Status: in development"}
+The first crate provides command dispatch. The remaining layers are planned.
 ::
 
 zunder is a Rust framework for building kirchDev command-line tools the same way.

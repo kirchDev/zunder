@@ -12,7 +12,7 @@
 gh repo clone kirchDev/zunder && cd zunder && pnpm install && pnpm check
 ```
 
-That's it. zunder is in its planning stage: a checkout holds the meta layer, the release setup and the design docs, and the first crates land next.
+The first library crate provides `zunder::App`. Try the [example](crates/zunder/examples/demo.rs) with `cargo run --locked --example demo -- count 'two words'`.
 
 ## 🤔 Why
 
@@ -24,9 +24,10 @@ Nothing is published yet. The first release is planned as the `zunder` crate on 
 
 ## 🚀 Quick start
 
-Work on zunder itself from a checkout with Node 24 and pnpm 12:
+Use Rust 1.100.1, Node 24 and pnpm 12 in a checkout.
 
 ```bash
+cargo test --locked
 pnpm install       # tools and Git hooks
 pnpm check         # the gate CI runs
 pnpm check:fix     # apply lint fixes and formatting
@@ -34,7 +35,7 @@ pnpm check:fix     # apply lint fixes and formatting
 
 ## ✨ Features
 
-All of these are planned; see the [architecture](docs/1.concepts/1.architecture.md) and the [roadmap](docs/1.concepts/2.roadmap.md).
+The facade handles command registration, global flags and dispatch. For the remaining plans, see the [architecture](docs/1.concepts/1.architecture.md) and the [roadmap](docs/1.concepts/2.roadmap.md).
 
 - **🧭 One `main()` for every tool** — clap-derived commands plus built-in `completion`, `info` and `self-update`, with shared global flags.
 - **📤 One output contract** — a versioned JSON envelope, stable diagnostics and the same exit codes across tools.
