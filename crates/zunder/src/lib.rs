@@ -1,6 +1,6 @@
 //! Compose a tool's clap commands and run a single invocation.
 
-use std::{ffi::OsString, io::Write, process::ExitCode};
+use std::{collections::HashSet, ffi::OsString, io::Write, process::ExitCode};
 
 use clap::{Arg, ArgMatches, Command, Subcommand};
 
@@ -109,11 +109,14 @@ impl<'a, C: Subcommand> App<'a, C> {
         stdout: impl Write,
         stderr: impl Write,
     ) -> ExitCode {
-        self.command = globals::install(self.command, &globals::flags(self.short_version));
+        let tool = self.command;
+        self.command = globals::install(tool.clone(), &globals::flags(self.short_version));
         if self.short_version {
             self.command = self.command.propagate_version(true);
         }
-        if let Err(message) = validate(&self.command, &Inherited::default()) {
+        if let Err(message) =
+            validate(&self.command, &Inherited::default()).and_then(|ids| ids.check_groups(tool))
+        {
             return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
         }
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
@@ -166,9 +169,41 @@ struct Inherited<'a> {
     disable_help: bool,
 }
 
+struct ArgumentIds<'a> {
+    ids: HashSet<&'a str>,
+    children: Vec<Self>,
+}
+
+impl ArgumentIds<'_> {
+    // clap materializes field-level groups only during build. Build the tool
+    // without generated flags so a colliding group cannot panic before validation.
+    fn check_groups(&self, tool: Command) -> Result<(), String> {
+        let mut tool = tool
+            .disable_help_flag(true)
+            .disable_version_flag(true)
+            .disable_help_subcommand(true);
+        tool.build();
+        self.check_level(&tool)
+    }
+
+    fn check_level(&self, tool: &Command) -> Result<(), String> {
+        for group in tool.get_groups() {
+            if self.ids.contains(group.get_id().as_str()) {
+                return Err(format!("duplicate argument '{}'", group.get_id()));
+            }
+        }
+        for (ids, child) in self.children.iter().zip(tool.get_subcommands()) {
+            ids.check_level(child)?;
+        }
+        Ok(())
+    }
+}
+
 // clap's debug assertions do not protect optimized binaries.
-fn validate(command: &Command, inherited: &Inherited<'_>) -> Result<(), String> {
-    use std::collections::HashSet;
+fn validate<'a>(
+    command: &'a Command,
+    inherited: &Inherited<'a>,
+) -> Result<ArgumentIds<'a>, String> {
     let mut names = HashSet::new();
     let mut ids = HashSet::new();
     let mut flags = HashSet::new();
@@ -208,11 +243,6 @@ fn validate(command: &Command, inherited: &Inherited<'_>) -> Result<(), String> 
         add("--version".into())?;
         add("-V".into())?;
     }
-    for group in command.get_groups() {
-        if ids.contains(group.get_id().as_str()) {
-            return Err(format!("duplicate argument '{}'", group.get_id()));
-        }
-    }
     for arg in inherited
         .globals
         .iter()
@@ -248,6 +278,7 @@ fn validate(command: &Command, inherited: &Inherited<'_>) -> Result<(), String> 
         disable_version,
         disable_help,
     };
+    let mut children = Vec::new();
     for child in command.get_subcommands() {
         for name in std::iter::once(child.get_name()).chain(child.get_all_aliases()) {
             if !names.insert(name) {
@@ -268,7 +299,7 @@ fn validate(command: &Command, inherited: &Inherited<'_>) -> Result<(), String> 
         {
             add(format!("-{short}"))?;
         }
-        validate(child, &settings)?;
+        children.push(validate(child, &settings)?);
     }
-    Ok(())
+    Ok(ArgumentIds { ids, children })
 }

@@ -641,3 +641,67 @@ fn generated_version_id_cannot_be_an_argument_group() {
         "version",
     );
 }
+
+#[test]
+fn generated_version_id_conflicts_with_field_groups_before_dispatch() {
+    #[derive(Subcommand)]
+    enum Tool {
+        Install {
+            #[arg(long, group = "version")]
+            stable: bool,
+            #[arg(long, group = "version")]
+            latest: bool,
+        },
+    }
+
+    for args in [
+        &["demo", "install", "--latest"][..],
+        &["demo", "install", "--help"],
+        &["demo", "info"],
+    ] {
+        let app = App::new("demo", "1.0", |_: Tool, _| panic!("domain"))
+            .short_version()
+            .builtin(zunder::Builtin::Info, |_, _| panic!("built-in"));
+        rejected(app, args, "version");
+    }
+}
+
+#[test]
+fn field_groups_work_without_a_generated_id_conflict() {
+    #[derive(Subcommand)]
+    enum Ordinary {
+        Install {
+            #[arg(long, group = "version")]
+            latest: bool,
+        },
+    }
+    #[derive(Subcommand)]
+    enum Short {
+        #[command(disable_version_flag = true)]
+        OptOut {
+            #[arg(long, group = "version")]
+            latest: bool,
+        },
+        Renamed {
+            #[arg(long, group = "channel")]
+            latest: bool,
+        },
+    }
+
+    fn check<C: Subcommand>(name: &str, app: impl Fn() -> App<'static, C>) {
+        assert_eq!(capture(app(), &["demo", name, "--latest"]).1, "ok");
+        let (status, out, err) = capture(app(), &["demo", name, "--help"]);
+        assert_eq!(status, ExitCode::SUCCESS);
+        assert!(out.contains("--latest") && err.is_empty());
+    }
+    check("install", || {
+        App::new("demo", "1.0", |_: Ordinary, _| {
+            Outcome::Success("ok".into())
+        })
+    });
+    for name in ["opt-out", "renamed"] {
+        check(name, || {
+            App::new("demo", "1.0", |_: Short, _| Outcome::Success("ok".into())).short_version()
+        });
+    }
+}
