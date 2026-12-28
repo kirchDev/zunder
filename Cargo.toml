@@ -1,5 +1,9 @@
 [workspace]
-members = ["crates/zunder-diagnostic", "crates/zunder-version"]
+members = [
+  "crates/zunder-diagnostic",
+  "crates/zunder-term",
+  "crates/zunder-version"
+]
 resolver = "3"
 
 [profile.release]
