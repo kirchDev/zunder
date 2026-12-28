@@ -1,0 +1,368 @@
+//! Single-file configuration with tool-defined defaults, validation and trust.
+
+#![forbid(unsafe_code)]
+
+use serde::{Serialize, de::DeserializeOwned};
+use serde_value::Value;
+use std::collections::BTreeMap;
+use std::fs;
+use std::marker::PhantomData;
+use std::path::{Path, PathBuf};
+use zunder_diagnostic::{Diagnostic, Location};
+
+/// Use matching Serde field names for reading and writing. Defaults belong on
+/// the type so that omitted fields and the empty document behave identically.
+pub trait Config: DeserializeOwned + Serialize {
+    /// Recognized basenames, with the starter TOML name first.
+    const FILES: &'static [&'static str];
+    const ENV: &'static str;
+    const XDG_DIR: &'static str;
+    /// Opt in only to preserve a shipped search rule.
+    const SEARCH_ABOVE_ROOT: bool = false;
+
+    type Trust;
+    fn trust(&self, source: Source, file: Option<&Path>, key: &[String]) -> Self::Trust;
+    fn valid(&self) -> bool;
+    /// Construct a public example without reading live settings or secrets.
+    fn starter() -> Self;
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Source {
+    Flag,
+    Environment,
+    Ancestor,
+    Xdg,
+    AboveRoot,
+    Default,
+}
+
+#[derive(Debug)]
+pub struct Origin<T> {
+    pub source: Source,
+    pub file: Option<PathBuf>,
+    pub trust: T,
+}
+
+pub struct Loaded<C: Config> {
+    pub value: C,
+    /// Each segment is a field name, map key or decimal sequence index.
+    pub origins: BTreeMap<Vec<String>, Origin<C::Trust>>,
+}
+
+impl<C: Config> Loaded<C> {
+    pub fn origin(&self, key: &[&str]) -> Option<&Origin<C::Trust>> {
+        self.origins
+            .get(&key.iter().map(|s| s.to_string()).collect::<Vec<_>>())
+    }
+
+    fn record(
+        &mut self,
+        value: &Value,
+        raw: Option<&Value>,
+        path: &mut Vec<String>,
+        source: Source,
+        file: Option<&Path>,
+    ) -> Result<(), ()> {
+        // Serde accepts positional structs and numeric field indices. Neither
+        // can be matched to the named fields used for provenance.
+        if let (Value::Map(_), Some(input)) = (value, raw) {
+            let Value::Map(fields) = input else {
+                return Err(());
+            };
+            if fields.keys().any(|key| !matches!(key, Value::String(_))) {
+                return Err(());
+            }
+        }
+        match value {
+            Value::Option(Some(inner)) | Value::Newtype(inner) => {
+                return self.record(inner, raw, path, source, file);
+            }
+            Value::Map(map) if !map.is_empty() => {
+                for (key, child) in map {
+                    let Value::String(name) = key else {
+                        return Err(());
+                    };
+                    let input = match raw {
+                        Some(Value::Map(fields)) => fields.get(key),
+                        _ => None,
+                    };
+                    path.push(name.clone());
+                    self.record(child, input, path, source, file)?;
+                    path.pop();
+                }
+            }
+            Value::Seq(items) if !items.is_empty() => {
+                for (i, child) in items.iter().enumerate() {
+                    let input = match raw {
+                        Some(Value::Seq(values)) => values.get(i),
+                        _ => None,
+                    };
+                    path.push(i.to_string());
+                    self.record(child, input, path, source, file)?;
+                    path.pop();
+                }
+            }
+            _ => {
+                let (source, file) = if raw.is_some() {
+                    (source, file)
+                } else {
+                    (Source::Default, None)
+                };
+                let trust = self.value.trust(source, file, path);
+                self.origins.insert(
+                    path.clone(),
+                    Origin {
+                        source,
+                        file: file.map(Path::to_owned),
+                        trust,
+                    },
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+pub struct Loader<C> {
+    cwd: PathBuf,
+    env: Option<PathBuf>,
+    xdg: Option<PathBuf>,
+    config: PhantomData<C>,
+}
+
+impl<C: Config> Loader<C> {
+    pub fn new(cwd: &Path) -> Self {
+        Self {
+            cwd: cwd.to_owned(),
+            config: PhantomData,
+            env: None,
+            xdg: None,
+        }
+    }
+
+    /// Pass a snapshot of the tool environment, e.g. |key| std::env::var_os(key).
+    pub fn with_env(mut self, read: impl Fn(&str) -> Option<std::ffi::OsString>) -> Self {
+        self.env = read(C::ENV).map(PathBuf::from);
+        self.xdg = read("XDG_CONFIG_HOME")
+            .map(PathBuf::from)
+            .filter(|p| p.is_absolute())
+            .or_else(|| {
+                read("HOME")
+                    .map(PathBuf::from)
+                    .filter(|p| p.is_absolute())
+                    .map(|p| p.join(".config"))
+            })
+            .map(|dir| dir.join(C::XDG_DIR));
+        self
+    }
+
+    fn discover(&self, flag: Option<&Path>) -> Result<Option<(Source, PathBuf)>, Diagnostic> {
+        if let Some(path) = flag {
+            return Ok(Some((Source::Flag, self.cwd.join(path))));
+        }
+        if let Some(path) = &self.env {
+            return Ok(Some((Source::Environment, self.cwd.join(path))));
+        }
+        let cwd = self
+            .cwd
+            .canonicalize()
+            .map_err(|_| inspect_error(&self.cwd))?;
+        let mut source = Source::Ancestor;
+        for dir in cwd.ancestors() {
+            if let Some(path) = candidate::<C>(dir)? {
+                return Ok(Some((source, path)));
+            }
+            if present(&dir.join(".git"))? {
+                if !C::SEARCH_ABOVE_ROOT {
+                    break;
+                }
+                source = Source::AboveRoot;
+            }
+        }
+        if let Some(dir) = &self.xdg {
+            return Ok(candidate::<C>(dir)?.map(|p| (Source::Xdg, p)));
+        }
+        Ok(None)
+    }
+
+    pub fn load(&self, flag: Option<&Path>) -> Result<Loaded<C>, Diagnostic> {
+        match self.discover(flag)? {
+            Some((source, path)) => Self::read(source, &path),
+            None => decode("", Source::Default, None),
+        }
+    }
+
+    pub fn validate(&self, flag: Option<&Path>) -> Result<Loaded<C>, Diagnostic> {
+        let (source, path) = self.discover(flag)?.ok_or_else(missing)?;
+        Self::read(source, &path)
+    }
+
+    fn read(source: Source, path: &Path) -> Result<Loaded<C>, Diagnostic> {
+        let error = || {
+            Diagnostic::new(
+                "config.read",
+                "Cannot read configuration",
+                "Choose a readable, regular UTF-8 file.",
+            )
+            .at(Location::File(path.display().to_string()))
+        };
+        // Opening a FIFO can block even before the first read.
+        if !fs::metadata(path).is_ok_and(|m| m.is_file()) {
+            return Err(error());
+        }
+        let mut file = fs::File::open(path).map_err(|_| error())?;
+        if !file.metadata().is_ok_and(|m| m.is_file()) {
+            return Err(error());
+        }
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut file, &mut text).map_err(|_| error())?;
+        decode(&text, source, Some(path))
+    }
+}
+
+fn decode<C: Config>(
+    text: &str,
+    source: Source,
+    file: Option<&Path>,
+) -> Result<Loaded<C>, Diagnostic> {
+    // Parser errors can contain the entire input, including credentials.
+    let error = || {
+        let diag = Diagnostic::new(
+            "config.invalid",
+            "Invalid configuration",
+            "Check the file and its field types.",
+        );
+        match file {
+            Some(path) => diag.at(Location::File(path.display().to_string())),
+            None => Diagnostic::new(
+                "config.defaults",
+                "Invalid tool defaults",
+                "Specify a configuration file.",
+            ),
+        }
+    };
+    // Presence cannot be inferred by comparing the result with the defaults.
+    // Resolve YAML scalars before asking Serde for a type. Otherwise the
+    // YAML decoder can accept a boolean where the schema requires a string.
+    let ext = file.and_then(Path::extension).and_then(|s| s.to_str());
+    let raw: Value = match (file, ext) {
+        #[cfg(feature = "json")]
+        (_, Some("json")) => serde_json::from_str(text).map_err(|_| error())?,
+        #[cfg(feature = "yaml")]
+        (_, Some("yaml" | "yml")) => serde_saphyr::from_str(text).map_err(|_| error())?,
+        #[cfg(not(feature = "json"))]
+        (Some(path), Some("json")) => return Err(unavailable(path)),
+        #[cfg(not(feature = "yaml"))]
+        (Some(path), Some("yaml" | "yml")) => return Err(unavailable(path)),
+        _ => toml::from_str(text).map_err(|_| error())?,
+    };
+    let value: C = raw.clone().deserialize_into().map_err(|_| error())?;
+    if !value.valid() {
+        return Err(error());
+    }
+    let effective = serde_value::to_value(&value).map_err(|_| error())?;
+    let mut loaded = Loaded {
+        value,
+        origins: BTreeMap::new(),
+    };
+    loaded
+        .record(&effective, Some(&raw), &mut Vec::new(), source, file)
+        .map_err(|_| error())?;
+    Ok(loaded)
+}
+
+fn missing() -> Diagnostic {
+    Diagnostic::new(
+        "config.missing",
+        "No configuration file found",
+        "Specify a file or initialize one.",
+    )
+}
+
+fn present(path: &Path) -> Result<bool, Diagnostic> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(inspect_error(path)),
+    }
+}
+
+fn inspect_error(path: &Path) -> Diagnostic {
+    Diagnostic::new(
+        "config.inspect",
+        "Cannot inspect configuration path",
+        "Check the path and directory permissions.",
+    )
+    .at(Location::File(path.display().to_string()))
+}
+
+fn candidate<C: Config>(dir: &Path) -> Result<Option<PathBuf>, Diagnostic> {
+    let mut found = Vec::new();
+    for &name in C::FILES {
+        if present(&dir.join(name))? {
+            found.push(name);
+        }
+    }
+    if found.len() > 1 {
+        return Err(Diagnostic::new(
+            "config.ambiguous",
+            format!("Conflicting configuration files: {}", found.join(", ")),
+            "Keep one file or select a specific path.",
+        )
+        .at(Location::File(dir.display().to_string())));
+    }
+    Ok(found.first().map(|name| dir.join(name)))
+}
+
+#[cfg(not(all(feature = "json", feature = "yaml")))]
+fn unavailable(file: &Path) -> Diagnostic {
+    Diagnostic::new(
+        "config.codec",
+        "Configuration format disabled",
+        "Enable the matching transition codec.",
+    )
+    .at(Location::File(file.display().to_string()))
+}
+
+impl<C: Config> Loader<C> {
+    /// Stage in the destination directory. Publication must never replace a
+    /// path created by another process, even between discovery and the write.
+    pub fn init(&self, target: Option<&Path>) -> Result<PathBuf, Diagnostic> {
+        use std::io::Write;
+        let target = match target {
+            Some(path) => self.cwd.join(path),
+            None => self.cwd.join(C::FILES.first().ok_or_else(missing)?),
+        };
+        let error = || {
+            Diagnostic::new(
+                "config.init",
+                "Cannot create starter configuration",
+                "Choose a new TOML path in a writable directory.",
+            )
+            .at(Location::File(target.display().to_string()))
+        };
+        let dir = target.parent().ok_or_else(error)?;
+        let text = toml::to_string_pretty(&C::starter()).map_err(|_| error())?;
+        decode::<C>(&text, Source::Flag, Some(&target))?;
+        let mut stage = tempfile::NamedTempFile::new_in(dir).map_err(|_| error())?;
+        stage.write_all(text.as_bytes()).map_err(|_| error())?;
+        stage.as_file().sync_all().map_err(|_| error())?;
+        if let Some(existing) = candidate::<C>(dir)? {
+            return Err(Diagnostic::new(
+                "config.exists",
+                "Configuration already exists",
+                "Use the existing file.",
+            )
+            .at(Location::File(existing.display().to_string())));
+        }
+        stage.persist_noclobber(&target).map_err(|_| error())?;
+        Ok(target)
+    }
+}
+
+/// Generate the schema from the same type the loader deserializes.
+#[cfg(feature = "schema")]
+pub fn schema<C: Config + schemars::JsonSchema>() -> schemars::Schema {
+    schemars::schema_for!(C)
+}
