@@ -26,6 +26,60 @@ Do not retry a partially emitted message. Other errors, including a broken
 stderr pipe, reach the caller. A protocol response needs a complete write
 and flush.
 
+## Reporting and confirmation
+
+Create one `Reporter` over stderr before dispatch. The facade supplies
+`ReportOptions` from the parsed invocation, both terminal checks, the tool's
+CI detection, color settings and the raw `<TOOL>_LOG` value. Count verbose
+flags on both sides of the subcommand. Quiet and verbose together are a
+usage error (exit 2). Keep `gis -v` for version and use only `--verbose`
+for verbosity there.
+
+| CLI selection           | Most detailed level |
+| ----------------------- | ------------------- |
+| `-q` or `--quiet`       | `error`             |
+| One `-v` or `--verbose` | `info`              |
+| Two or more             | `debug`             |
+
+With no flags, accept `error`, `warn`, `info` or `debug`. An unset or empty
+value selects `warn`. Any other value selects `warn` with one warning.
+Progress uses complete plain lines on terminal stderr outside CI unless
+quiet, even with color disabled. Only log labels use the stderr color decision.
+
+Pass the registry's sensitive environment values and any command secrets in
+`sensitive`. Supply raw text to the reporter. It masks exact nonempty values
+before escaping controls in logs, progress and questions. Keep secrets out
+of command results and diagnostics before serialization. Propagate write
+and flush errors without retrying on stdout.
+
+Set `json` from the resolved format, including `--format json`. JSON, MCP
+and `--no-input` disable both confirmation paths before any I/O. Use
+`confirm` only with terminal stdin and stderr outside CI. Only `Ok(true)`
+authorizes an action. Handle interruption as an abort.
+
+Only bumpthis operations that already accept typed confirmation on a pipe
+may call `confirm_bumpthis_pipe`. Give it exclusive access to unbuffered
+stdin. Even in CI, it reads silently for **one second total**, at most five
+bytes. Send exactly `yes` with LF or CRLF. A mismatch, EOF before the line
+ending or a timeout refuses the operation. No reader stays behind. A partial
+or overlong answer disables further reads on that reporter.
+
+### Migration checks
+
+Run `cargo test --locked -p zunder-term -p zunder-output`. The sample command
+exercises the reporter alongside command output. Connect the facade and
+sensitivity registry when available and replay the
+[release fixtures](../../fixtures/README.md) at each tool migration.
+
+Gitignore-sync v0.13.0 printed `0.13.0` for `-v` and rejected `--verbose`.
+Bumpthis v0.12.0 printed a question on stdout during piped `tui` approval.
+The new silent, timed read changes that behavior. Follow the
+[deprecation window](../../docs/99.adr/0004-stage-visible-changes.md) for
+these visible changes. Announce and offer the new path at minor N with the
+old default and an explicit legacy selector. Switch no earlier than N+1
+and 30 days later. Keep the selector through the switch until a separate
+decision and changelog entry at N+2 or later, at least 30 days after switching.
+
 ## Interrupts
 
 Install one `InterruptGuard` per command. The event source calls
