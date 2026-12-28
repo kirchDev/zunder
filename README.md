@@ -12,7 +12,7 @@
 gh repo clone kirchDev/zunder && cd zunder && pnpm install && pnpm check
 ```
 
-The first library crate provides `zunder::App`. Try the [example](crates/zunder/examples/demo.rs) with `cargo run --locked --example demo -- count 'two words'`.
+The workspace includes `zunder::App` and the unpublished [zunder-version](crates/zunder-version) library. Try the [example](crates/zunder/examples/demo.rs) with `cargo run --locked --example demo -- count 'two words'`.
 
 ## 🤔 Why
 
@@ -27,7 +27,7 @@ Nothing is published yet. The first release is planned as the `zunder` crate on 
 Use Rust 1.100.1, Node 24 and pnpm 12 in a checkout.
 
 ```bash
-cargo test --locked
+cargo test --workspace --locked
 pnpm install       # tools and Git hooks
 pnpm check         # the gate CI runs
 pnpm check:fix     # apply lint fixes and formatting

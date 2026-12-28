@@ -1,0 +1,29 @@
+{
+  "files": [
+    {
+      "name": ".",
+      "kind": "plain",
+      "file": ".gitignore",
+      "before": 1,
+      "after": 1,
+      "leftovers": [
+        "foobar"
+      ]
+    }
+  ],
+  "totals": {
+    "before": 1,
+    "after": 1,
+    "covered": 0,
+    "percent": 0
+  },
+  "leftovers": [
+    {
+      "pattern": "foobar",
+      "files": [
+        "."
+      ]
+    }
+  ],
+  "skipped": []
+}
