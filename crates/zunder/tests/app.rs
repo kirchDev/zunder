@@ -777,14 +777,38 @@ fn command_globals_supply_terminal_reporting_and_input_settings() {
 fn command_constraints_can_reference_registered_globals() {
     #[derive(Subcommand)]
     enum Tool {
+        #[command(alias = "go", long_flag = "run", short_flag = 'r')]
         Run {
             #[arg(long, conflicts_with = "zunder.json")]
             plain: bool,
+            #[arg(long, conflicts_with = "zunder.no-input")]
+            prompt: bool,
+            #[arg(long, requires = "zunder.json")]
+            envelope: bool,
         },
     }
     let app = || App::new("demo", "1.0", |_: Tool, _| Outcome::Success("ok".into()));
     assert_eq!(capture(app(), &["demo", "run", "--plain"]).1, "ok");
-    rejected(app(), &["demo", "run", "--plain", "--json"], "--json");
+    for (flag, conflict) in [("--json", "--plain"), ("--no-input", "--prompt")] {
+        for args in [
+            ["demo", "run", conflict, flag],
+            ["demo", flag, "run", conflict],
+        ] {
+            rejected(App::new("demo", "1.0", |_: Tool, _| panic!()), &args, flag);
+        }
+    }
+    rejected(app(), &["demo", "run", "--envelope"], "--json");
+    let args = ["demo", "--format", "run", "run"];
+    assert_eq!(capture(app().format("run", "run"), &args).1, "ok");
+    for args in [
+        ["demo", "run", "--envelope", "--json"],
+        ["demo", "--json", "run", "--envelope"],
+        ["demo", "--json", "go", "--envelope"],
+        ["demo", "--json", "--run", "--envelope"],
+        ["demo", "--json", "-r", "--envelope"],
+    ] {
+        assert_eq!(capture(app(), &args).1, "ok");
+    }
 }
 
 #[test]

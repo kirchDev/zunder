@@ -44,6 +44,61 @@ pub(crate) fn install(command: Command, flags: &[Arg]) -> Command {
         .mut_subcommands(|child| install(child, flags))
 }
 
+// clap validates each command before propagating globals. Move a registered
+// command ahead of leading framework options so its constraints see them in
+// the single parse. Leave tool arguments and external tails untouched.
+pub(crate) fn scope_options(root: &Command, args: &mut [std::ffi::OsString]) {
+    let mut command = root;
+    let mut start = 1;
+    let mut i = start;
+    while command.has_subcommands() {
+        let Some(token) = args.get(i).and_then(|arg| arg.to_str()) else {
+            break;
+        };
+        if let Some(child) = subcommand(command, token) {
+            args[start..=i].rotate_right(1);
+            start += 1;
+            command = child;
+        } else if let Some(long) = token.strip_prefix("--") {
+            let name = long.split('=').next().unwrap();
+            let Some(arg) = root
+                .get_arguments()
+                .find(|arg| arg.get_long() == Some(name))
+            else {
+                break;
+            };
+            if arg.get_action().takes_values() && !long.contains('=') {
+                i += 1;
+            }
+        } else if !token
+            .strip_prefix('-')
+            .is_some_and(|flags| !flags.is_empty() && flags.chars().all(|c| matches!(c, 'q' | 'v')))
+        {
+            break;
+        }
+        i += 1;
+    }
+}
+
+fn subcommand<'a>(command: &'a Command, token: &str) -> Option<&'a Command> {
+    if let Some(long) = token.strip_prefix("--") {
+        command.get_subcommands().find(|child| {
+            child.get_long_flag() == Some(long)
+                || child.get_all_long_flag_aliases().any(|alias| alias == long)
+        })
+    } else if let Some(short) = token.strip_prefix('-') {
+        let short = short.parse::<char>().ok()?;
+        command.get_subcommands().find(|child| {
+            child.get_short_flag() == Some(short)
+                || child
+                    .get_all_short_flag_aliases()
+                    .any(|alias| alias == short)
+        })
+    } else {
+        command.find_subcommand(token)
+    }
+}
+
 impl Globals {
     pub(crate) fn resolve(
         matches: &ArgMatches,

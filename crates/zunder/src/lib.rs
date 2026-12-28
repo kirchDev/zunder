@@ -122,7 +122,8 @@ impl<'a, C: Subcommand> App<'a, C> {
         {
             return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
         }
-        let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+        let mut args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+        globals::scope_options(&self.command, &mut args);
         let bare = self.bare.filter(|_| args.len() == 1);
         self.command = self.command.subcommand_required(bare.is_none());
         let outcome = self
