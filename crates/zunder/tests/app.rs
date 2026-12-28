@@ -1107,3 +1107,216 @@ fn short_commands_preserve_os_values_and_reject_malformed_clusters() {
         ExitCode::from(2)
     );
 }
+
+#[test]
+fn inferred_commands_and_options_preserve_global_constraints_and_settings() {
+    #[derive(Subcommand)]
+    enum Tool {
+        #[command(infer_subcommands = true, infer_long_args = true)]
+        Project {
+            #[arg(long, aliases = ["nearby", "nearest"])]
+            local: bool,
+            #[command(subcommand)]
+            action: Action,
+        },
+    }
+    #[derive(Subcommand)]
+    enum Action {
+        #[command(aliases = ["show", "show-all"])]
+        List {
+            #[arg(long, conflicts_with = "zunder.json")]
+            plain: bool,
+            #[arg(long, requires = "zunder.json")]
+            envelope: bool,
+        },
+        Link,
+    }
+
+    for path in [
+        &["project", "list"][..],
+        &["project", "--local", "list"],
+        &["project", "lis"],
+        &["project", "--loc", "list"],
+        &["project", "--nea", "sho"],
+    ] {
+        let invalid = || App::new("demo", "1.0", |_: Tool, _| panic!("{path:?} dispatched"));
+        for args in [
+            [&["demo", "--json"][..], path, &["--plain"]].concat(),
+            [&["demo"][..], path, &["--plain", "--json"]].concat(),
+            [&["demo"][..], path, &["--envelope"]].concat(),
+            [&["demo", "-q"][..], path, &["--verbose"]].concat(),
+        ] {
+            let (status, out, err) = capture(invalid(), &args);
+            assert_eq!(status, ExitCode::from(2), "{args:?}");
+            assert!(out.is_empty() && !err.is_empty());
+        }
+
+        let flags = &["--json", "--no-input", "--color", "always", "-vv"];
+        for args in [
+            [&["demo"][..], flags, path, &["--envelope"]].concat(),
+            [&["demo"][..], path, &["--envelope"], flags].concat(),
+        ] {
+            let app = App::new("demo", "1.0", |Tool::Project { local, action }, globals| {
+                assert_eq!(local, path.len() == 3);
+                assert!(matches!(
+                    action,
+                    Action::List {
+                        plain: false,
+                        envelope: true
+                    }
+                ));
+                assert_eq!(globals.format, "json");
+                assert!(globals.no_input);
+                assert_eq!(globals.color, clap::ColorChoice::Always);
+                assert_eq!(globals.verbose, 2);
+                Outcome::Success("listed".into())
+            });
+            assert_eq!(
+                capture(app, &args),
+                (ExitCode::SUCCESS, "listed".into(), String::new()),
+                "{args:?}"
+            );
+        }
+    }
+
+    for args in [
+        &["demo", "--json", "project", "li"][..],
+        &["demo", "project", "--n", "list"],
+    ] {
+        let invalid = App::new("demo", "1.0", |_: Tool, _| panic!());
+        let (status, out, err) = capture(invalid, args);
+        assert_eq!(status, ExitCode::from(2));
+        assert!(out.is_empty() && !err.is_empty());
+    }
+}
+
+#[test]
+fn inferred_help_and_leaf_options_use_their_own_scope() {
+    #[derive(Subcommand)]
+    enum Tool {
+        #[command(infer_subcommands = true, infer_long_args = true)]
+        Project {
+            #[arg(long, requires = "zunder.json")]
+            batch: bool,
+            #[command(subcommand)]
+            action: Action,
+        },
+        Exact {
+            #[arg(long, requires = "zunder.json")]
+            batch: bool,
+            #[command(subcommand)]
+            action: Action,
+        },
+    }
+    #[derive(Subcommand)]
+    enum Action {
+        #[command(infer_long_args = true)]
+        List {
+            #[arg(long)]
+            justify: bool,
+        },
+        Show {
+            #[arg(last = true)]
+            path: String,
+        },
+    }
+    let app = || {
+        App::new("demo", "1.0", |_: Tool, g| {
+            Outcome::Success(g.format.clone())
+        })
+    };
+    let (status, out, err) = capture(app(), &["demo", "project", "hel", "list"]);
+    assert_eq!(status, ExitCode::SUCCESS, "{err}");
+    assert!(out.contains("Usage:"));
+    assert_eq!(
+        capture(app(), &["demo", "exact", "--batch", "list", "--js"]).1,
+        "json"
+    );
+    assert_eq!(
+        capture(app(), &["demo", "project", "--js", "lis"]).1,
+        "json"
+    );
+}
+
+#[test]
+fn disabled_inference_keeps_command_prefixes_as_data() {
+    #[derive(Subcommand)]
+    enum Tool {
+        #[command(subcommand)]
+        Project(Action),
+        Select {
+            name: Option<String>,
+            #[command(subcommand)]
+            action: Option<Action>,
+        },
+    }
+    #[derive(Subcommand)]
+    enum Action {
+        List,
+        #[command(external_subcommand)]
+        Other(Vec<String>),
+    }
+    let app = || {
+        App::new("demo", "1.0", |command: Tool, g| {
+            assert_eq!(g.verbose, 1);
+            match command {
+                Tool::Project(Action::Other(args)) => assert_eq!(args, ["lis", "--quiet"]),
+                Tool::Select { name, action: None } => assert_eq!(name.as_deref(), Some("lis")),
+                _ => panic!("unexpected command"),
+            }
+            Outcome::Success("ok".into())
+        })
+    };
+    assert_eq!(
+        capture(app(), &["demo", "-v", "project", "lis", "--quiet"]).1,
+        "ok"
+    );
+    assert_eq!(capture(app(), &["demo", "-v", "select", "lis"]).1, "ok");
+}
+
+#[test]
+fn inference_never_replays_a_tool_value_parser() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static PARSES: AtomicUsize = AtomicUsize::new(0);
+
+    fn parse_owner(value: &str) -> Result<String, String> {
+        PARSES.fetch_add(1, Ordering::SeqCst);
+        Ok(value.into())
+    }
+
+    #[derive(Subcommand)]
+    enum Tool {
+        #[command(infer_long_args = true, infer_subcommands = true)]
+        Project {
+            #[arg(long, global = true, value_parser = parse_owner, conflicts_with = "zunder.quiet")]
+            owner: Option<String>,
+            #[command(subcommand)]
+            action: Action,
+        },
+    }
+    #[derive(Subcommand)]
+    enum Action {
+        #[command(long_flag = "listing", long_flag_alias = "display")]
+        List,
+    }
+    let app = App::new(
+        "demo",
+        "1.0",
+        |Tool::Project {
+             owner,
+             action: Action::List,
+         },
+         g| {
+            assert_eq!(owner.as_deref(), Some("lis"));
+            assert_eq!(g.verbose, 3);
+            Outcome::Success("ok".into())
+        },
+    );
+    let args = [
+        "demo", "-v", "project", "--ow", "lis", "--verb", "--dis", "-v",
+    ];
+    let (status, out, err) = capture(app, &args);
+    assert_eq!(status, ExitCode::SUCCESS, "{err}");
+    assert_eq!(out, "ok");
+    assert_eq!(PARSES.load(Ordering::SeqCst), 1);
+}
