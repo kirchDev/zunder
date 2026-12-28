@@ -1634,6 +1634,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "zunder-testing"
+version = "0.0.0"
+dependencies = [
+ "base64",
+ "clap",
+ "flate2",
+ "minisign",
+ "rustix",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "zunder-mcp",
+ "zunder-update",
+]
+
+[[package]]
 name = "zunder-update"
 version = "0.0.0"
 dependencies = [
