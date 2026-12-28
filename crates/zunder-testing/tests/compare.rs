@@ -30,6 +30,37 @@ fn rejects_a_bad_baseline_before_touching_the_candidate() {
 }
 
 #[test]
+fn rejects_no_op_file_changes_before_starting_the_candidate() {
+    let dir = tempfile::tempdir().unwrap();
+    let noop = program(dir.path(), "noop", "exit 0");
+    let file = FileState {
+        content: b"original".to_vec(),
+        mode: 0o600,
+    };
+    for state in [None, Some(file.clone())] {
+        let mut expected = Observation::default();
+        expected.changes.insert("item".into(), state.clone());
+        let mut case = Case::new("demo", "unchanged", expected);
+        if let Some(initial) = state {
+            case.files.insert("item".into(), initial);
+        }
+        for candidate in [&noop, &dir.path().join("missing")] {
+            assert_eq!(
+                case.compare(&noop, candidate).unwrap_err().fault,
+                Fault::Input
+            );
+        }
+    }
+
+    let delete = program(dir.path(), "delete", "rm item");
+    let mut expected = Observation::default();
+    expected.changes.insert("item".into(), None);
+    let mut case = Case::new("demo", "delete", expected);
+    case.files.insert("item".into(), file);
+    case.compare(&delete, &delete).unwrap();
+}
+
+#[test]
 fn detects_each_delta_and_resets_the_case_at_identical_paths() {
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("paths");
@@ -90,6 +121,39 @@ exit 3"#;
         assert_eq!(err.fault, Fault::Drift(vec![field]));
         assert!(!format!("{err:?}").contains("sensitive"));
     }
+}
+
+#[test]
+fn rejects_shared_cache_overrides_without_touching_caller_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let cache = tempfile::tempdir().unwrap();
+    let owned = cache.path().join("owned");
+    fs::write(&owned, "keep").unwrap();
+    let cold = program(
+        dir.path(),
+        "cold",
+        r#"cache=${XDG_CACHE_HOME:-$HOME/.cache}
+mkdir -p "$cache" && test ! -f "$cache/seen" && touch "$cache/seen""#,
+    );
+    let warm = program(
+        dir.path(),
+        "warm",
+        r#"test -f "${XDG_CACHE_HOME:-$HOME/.cache}/seen""#,
+    );
+    let mut case = Case::new("demo", "cache", Observation::default());
+    case.compare(&cold, &cold).unwrap();
+    assert_eq!(
+        case.compare(&cold, &warm).unwrap_err().fault,
+        Fault::Drift(vec![Field::Status])
+    );
+
+    case.env.insert(
+        "XDG_CACHE_HOME".into(),
+        cache.path().to_str().unwrap().into(),
+    );
+    assert_eq!(case.compare(&cold, &warm).unwrap_err().fault, Fault::Input);
+    assert!(!cache.path().join("seen").exists());
+    assert_eq!(fs::read_to_string(owned).unwrap(), "keep");
 }
 
 #[test]

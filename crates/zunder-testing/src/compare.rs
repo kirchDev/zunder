@@ -128,6 +128,8 @@ pub struct Case {
     pub(crate) git: bool,
     pub shims: BTreeMap<String, Shim>,
     pub files: Tree,
+    /// HOME, TMPDIR and PATH are managed by the harness. XDG_CACHE_HOME
+    /// overrides are rejected so both runs use a fresh cache under HOME.
     pub env: BTreeMap<String, String>,
     pub args: Vec<String>,
     pub stdin: Vec<u8>,
@@ -191,6 +193,15 @@ impl Case {
         approved: Option<&[u8]>,
         legacy: bool,
     ) -> Result<(), Failure> {
+        if self.env.contains_key("XDG_CACHE_HOME")
+            || self
+                .expected
+                .changes
+                .iter()
+                .any(|(path, after)| self.files.get(path) == after.as_ref())
+        {
+            return Err(self.failure("setup", Fault::Input));
+        }
         let dir = tempfile::tempdir().map_err(|e| self.failure("setup", e.into()))?;
         for (side, path, change, select) in [
             ("reference", reference, None, false),
