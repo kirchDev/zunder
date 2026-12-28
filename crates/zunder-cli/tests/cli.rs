@@ -1,0 +1,431 @@
+#![cfg(unix)]
+use serde_json::json;
+use std::{fs, path::Path, process::Command};
+use tempfile::tempdir;
+use zunder_testing::Mcp;
+
+fn run(path: &Path, args: &[&str], code: i32) -> String {
+    let output = Command::new(env!("CARGO_BIN_EXE_zunder"))
+        .args(args)
+        .arg(path)
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(output.status.code(), Some(code), "{args:?} {text}");
+    text
+}
+
+#[test]
+fn offline_project() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("example");
+    assert!(run(&path, &["new"], 0).contains("incomplete"));
+    assert!(!path.join("install.sh").exists());
+    assert!(
+        !fs::read_to_string(path.join("Cargo.toml"))
+            .unwrap()
+            .contains("binstall")
+    );
+    assert!(
+        Command::new(env!("CARGO"))
+            .current_dir(&path)
+            .env("CARGO_TARGET_DIR", tmp.path().join("target"))
+            .args(["build", "--offline"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    Mcp {
+        tools: json!([{"name":"inspect","description":"Inspect a value",
+            "inputSchema":{"type":"object","properties":{"value":{"type":"string","minLength":1}},"required":["value"],"additionalProperties":false},
+            "annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}]),
+        read:"inspect",
+        arguments:json!({"value":"read"}),
+        expected:json!({"command":"inspect","data":{"value":"read"},"ok":true,"schemaVersion":1}),
+    }.check(&tmp.path().join("target/debug/example"),&["mcp"]).unwrap();
+}
+
+fn key() -> String {
+    minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
+        .unwrap()
+        .pk
+        .to_base64()
+}
+
+fn edit(file: impl AsRef<Path>, from: &str, to: &str) {
+    let old = fs::read_to_string(&file).unwrap();
+    assert!(old.contains(from));
+    fs::write(file, old.replace(from, to)).unwrap();
+}
+
+#[test]
+fn signing_rotation() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    let first = key();
+    let second = key();
+    run(&path, &["new", "--public-key", &first], 0);
+    for expected in [&first, &second] {
+        if expected == &second {
+            edit(
+                path.join("Cargo.toml"),
+                &format!("public-key = \"{first}\""),
+                &format!("public-key = \"{second}\""),
+            );
+            run(&path, &["sync"], 0);
+        }
+        for file in ["Cargo.toml", "install.sh", "release.pub", "src/release.rs"] {
+            let bytes = fs::read_to_string(path.join(file)).unwrap();
+            assert_eq!(
+                bytes.matches(expected).count(),
+                if file == "Cargo.toml" { 2 } else { 1 },
+                "{file}"
+            );
+            if expected == &second {
+                assert!(!bytes.contains(&first));
+            }
+        }
+        let state = fs::read_to_string(path.join(".zunder/state.json")).unwrap();
+        assert!(!state.contains(expected));
+        assert!(!state.contains(tmp.path().to_str().unwrap()));
+        assert!(run(&path, &["sync"], 0).contains("current"));
+        assert_eq!(
+            state,
+            fs::read_to_string(path.join(".zunder/state.json")).unwrap()
+        );
+    }
+    assert!(
+        Command::new(env!("CARGO"))
+            .current_dir(&path)
+            .env("CARGO_TARGET_DIR", tmp.path().join("target"))
+            .args(["test", "--offline"])
+            .status()
+            .unwrap()
+            .success()
+    );
+}
+
+fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>, u32)> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut files = Vec::new();
+    for entry in fs::read_dir(root).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(snapshot(&path));
+        } else {
+            files.push((
+                path.clone(),
+                fs::read(&path).unwrap(),
+                fs::metadata(path).unwrap().permissions().mode(),
+            ));
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn whole_plan() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    let cargo = path.join("Cargo.toml");
+    let workflow = path.join(".github/workflows/release.yml");
+    let original = fs::read_to_string(&workflow).unwrap();
+    assert!(original.contains("3b1af2c628e6a3e866888f04c92463b825495399 # bumpthis-v0.10.0"));
+    assert!(original.contains("cli-tag: bumpthis-v0.10.0"));
+    let local = "  local:\n    runs-on: ubuntu-latest\n    steps: [{ run: echo local }]\n";
+    fs::write(&workflow, format!("{original}{local}")).unwrap();
+    let original =
+        fs::read_to_string(&cargo).unwrap() + "\n[features]\n# keep this spacing\nlocal  = []\n";
+    fs::write(&cargo, &original).unwrap();
+    edit(&cargo, "tag-prefix = \"v\"", "tag-prefix = \"demo-v\"");
+    let clean = fs::read_to_string(&cargo).unwrap();
+    edit(&cargo, "pkg-fmt = \"tgz\"", "pkg-fmt = \"zip\"");
+    let public = fs::read(path.join("release.pub")).unwrap();
+    fs::remove_file(path.join("release.pub")).unwrap();
+    let snapshot_before = snapshot(&path);
+    let report = run(&path, &["sync"], 1);
+    for expected in [
+        "conflict Cargo.toml#binstall",
+        "conflict release.pub",
+        "change install.sh",
+    ] {
+        assert!(report.contains(expected), "{report}");
+    }
+    assert_eq!(snapshot_before, snapshot(&path));
+    fs::write(&cargo, clean).unwrap();
+    fs::write(path.join("release.pub"), public).unwrap();
+    run(&path, &["sync"], 0);
+    assert!(
+        fs::read_to_string(&cargo)
+            .unwrap()
+            .ends_with("local  = []\n")
+    );
+    assert!(fs::read_to_string(workflow).unwrap().ends_with(local));
+    assert!(
+        fs::read_to_string(path.join("install.sh"))
+            .unwrap()
+            .contains("demo-v")
+    );
+    let synced = snapshot(&path);
+    run(&path, &["sync"], 0);
+    assert_eq!(synced, snapshot(&path));
+}
+
+#[test]
+fn status_agrees_with_policy_checker() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let check = |code, problem: &str| {
+        let before = snapshot(&path);
+        let reference = Command::new("node")
+            .arg("scripts/check-policy-parity.ts")
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        assert_eq!(reference.status.code(), Some(code));
+        let report = run(&path, &["status"], code);
+        assert!(
+            report.contains("current") && report.contains(problem),
+            "{report}"
+        );
+        assert_eq!(before, snapshot(&path));
+    };
+    check(0, "Deliberate structural differences");
+    let rules = path.join(".codex/rules/default.rules");
+    let original = fs::read_to_string(&rules).unwrap();
+    fs::write(
+        &rules,
+        format!("{original}\nprefix_rule(pattern=[\"extra\"], decision=\"forbidden\")\n"),
+    )
+    .unwrap();
+    check(1, "Forbidden by Codex");
+    fs::write(&rules,format!("{original}\nprefix_rule(pattern=[\"aws\",\"iam\",\"delete-\"], decision=\"forbidden\")\n")).unwrap();
+    check(1, "no longer a structural difference");
+    fs::write(&rules, original).unwrap();
+    let claude = path.join(".claude/settings.json");
+    edit(&claude, "\"deny\": [", "\"deny\": [\"Bash(extra:*)\",");
+    check(1, "Denied by Claude");
+    edit(&claude, "\"Bash(extra:*)\",", "");
+    edit(
+        path.join("Cargo.toml"),
+        "env = \"DEMO\"",
+        "env = \"EXAMPLE\"",
+    );
+    let before = snapshot(&path);
+    let report = run(&path, &["status"], 1);
+    assert!(
+        report.contains("change src/release.rs") && report.contains("Policy parity check passed")
+    );
+    assert_eq!(before, snapshot(&path));
+}
+
+#[test]
+fn busy_for_every_competitor() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let lock = fs::File::open(&path).unwrap();
+    lock.try_lock().unwrap();
+    let before = snapshot(&path);
+    for command in ["new", "sync", "status"] {
+        assert!(run(&path, &[command], 2).contains("busy"));
+    }
+    assert_eq!(before, snapshot(&path));
+    drop(lock);
+    run(&path, &["status"], 0);
+    run(&path, &["new"], 2);
+    assert_eq!(before, snapshot(&path));
+}
+
+#[test]
+fn portable_baseline() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let state = path.join(".zunder/state.json");
+    let bytes = fs::read_to_string(&state).unwrap();
+    let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
+    assert_eq!(meta["revision"], "32ce6b4d44be6ea23cb879f785ba61d4826daf17");
+    assert_eq!(
+        meta["scaffold"],
+        "97f2cd509be5f15cfb6379705bb7ada1b7a7c9a63fa8e9e7ba5f5d0eac332300"
+    );
+    assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
+    let clone = tmp.path().join("elsewhere");
+    for (name, data, mode) in snapshot(&path) {
+        use std::os::unix::fs::PermissionsExt;
+        let copy = clone.join(name.strip_prefix(&path).unwrap());
+        fs::create_dir_all(copy.parent().unwrap()).unwrap();
+        fs::write(&copy, data).unwrap();
+        fs::set_permissions(copy, fs::Permissions::from_mode(mode)).unwrap();
+    }
+    fs::write(
+        clone.join(".tituskirch-skills.records.json"),
+        "local history",
+    )
+    .unwrap();
+    let before = snapshot(&clone);
+    run(&clone, &["status"], 0);
+    run(&clone, &["sync"], 0);
+    assert_eq!(snapshot(&clone), before);
+    fs::remove_file(&state).unwrap();
+    run(&path, &["sync"], 0);
+    assert_eq!(fs::read_to_string(&state).unwrap(), bytes);
+    edit(
+        path.join("Cargo.toml"),
+        "env = \"DEMO\"",
+        "env = \"SECOND\"",
+    );
+    fs::remove_file(&state).unwrap();
+    for unknown in [
+        None,
+        Some(bytes.replace("\"schema\": 1", "\"schema\": 999")),
+        Some("broken".into()),
+    ] {
+        if let Some(value) = unknown {
+            fs::write(&state, value).unwrap();
+        }
+        let before = snapshot(&path);
+        assert!(run(&path, &["sync"], 1).contains("conflict src/release.rs"));
+        assert_eq!(snapshot(&path), before);
+    }
+}
+
+#[test]
+fn validate_before_publication() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    assert_eq!(
+        Command::new(env!("CARGO_BIN_EXE_zunder"))
+            .arg("new")
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    run(&path, &["new", "--public-key", "invalid"], 2);
+    assert!(!path.exists());
+    let invalid = tmp.path().join("bad name");
+    run(&invalid, &["new"], 2);
+    assert!(!invalid.exists());
+    run(&path, &["new"], 0);
+    let cargo = path.join("Cargo.toml");
+    let original = fs::read_to_string(&cargo).unwrap();
+    for (from, to) in [
+        ("bin = \"demo\"", "bin = \"different\""),
+        ("env = \"DEMO\"", "env = \"NOT A NAME\""),
+        ("npm = \"demo\"", "npm = \"../demo\""),
+        ("env = \"DEMO\"", "public-key = \"bogus\""),
+        ("env = \"DEMO\"", "env = \"DEMO\"\npublic-key = \"bogus\""),
+    ] {
+        fs::write(&cargo, original.replace(from, to)).unwrap();
+        let before = snapshot(&path);
+        run(&path, &["sync"], 2);
+        assert_eq!(before, snapshot(&path));
+    }
+}
+
+#[test]
+fn incomplete_signing_disables_release_gate() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    let public = key();
+    run(&path, &["new", "--public-key", &public], 0);
+    let package: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join("package.json")).unwrap()).unwrap();
+    let gate = || {
+        Command::new("sh")
+            .current_dir(&path)
+            .env(
+                "PATH",
+                format!(
+                    "{}:{}",
+                    Path::new(env!("CARGO_BIN_EXE_zunder"))
+                        .parent()
+                        .unwrap()
+                        .display(),
+                    std::env::var("PATH").unwrap()
+                ),
+            )
+            .args(["-c", package["scripts"]["check:release"].as_str().unwrap()])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(gate());
+    edit(
+        path.join("Cargo.toml"),
+        &format!("public-key = \"{public}\""),
+        "",
+    );
+    assert!(!gate());
+    run(&path, &["sync"], 0);
+    assert!(!gate());
+    assert!(!path.join("install.sh").exists());
+    assert!(!path.join("release.pub").exists());
+    assert!(
+        fs::read_to_string(path.join("src/release.rs"))
+            .unwrap()
+            .contains("= None;")
+    );
+    assert!(
+        !fs::read_to_string(path.join("Cargo.toml"))
+            .unwrap()
+            .contains("binstall")
+    );
+    assert!(run(&path, &["status"], 0).contains("signing incomplete"));
+}
+
+#[test]
+fn damaged_provenance_never_authorizes_an_update() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    edit(
+        path.join("Cargo.toml"),
+        "env = \"DEMO\"",
+        "env = \"CHANGED\"",
+    );
+    let file = path.join(".zunder/state.json");
+    let original = fs::read(&file).unwrap();
+    for field in ["revision", "scaffold", "generator"] {
+        let mut state: serde_json::Value = serde_json::from_slice(&original).unwrap();
+        state[field] = json!("unknown");
+        fs::write(&file, state.to_string()).unwrap();
+        let before = snapshot(&path);
+        let report = run(&path, &["sync"], 1);
+        assert!(
+            report.contains("conflict .zunder/state.json")
+                && report.contains("conflict src/release.rs")
+        );
+        assert_eq!(before, snapshot(&path));
+    }
+}
+
+#[test]
+fn broken_generated_toml_reports_all_conflicts() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    edit(path.join("Cargo.toml"), "pkg-fmt = \"tgz\"", "pkg-fmt = ");
+    fs::write(path.join("install.sh"), "edited").unwrap();
+    let before = snapshot(&path);
+    for command in ["sync", "status"] {
+        let report = run(&path, &[command], 1);
+        assert!(
+            report.contains("conflict install.sh")
+                && report.contains("conflict Cargo.toml#binstall"),
+            "{report}"
+        );
+        assert_eq!(before, snapshot(&path));
+    }
+}

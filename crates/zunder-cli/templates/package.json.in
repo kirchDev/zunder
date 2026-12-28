@@ -1,0 +1,12 @@
+{
+  "name": "@name@",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "packageManager": "pnpm@12.22.0",
+  "scripts": {
+    "check": "sh scripts/check.sh",
+    "check:policy": "node scripts/check-policy-parity.ts",
+    "check:release": "test -s release.pub && zunder status"
+  }
+}
