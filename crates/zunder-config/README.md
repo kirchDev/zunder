@@ -1,0 +1,51 @@
+# zunder-config
+
+A tool implements `Config` on its Serde type. Give it the tool's existing
+environment variable, recognized basenames (starter TOML first), XDG
+subdirectory and semantic check. Use Serde defaults for omitted fields and
+a separate secret-free `starter()`. Keep the same string keys and structure
+when reading and serializing so the loader can match effective fields to
+input paths. The [sample](examples/sample/config.rs) also derives
+`JsonSchema` when the `schema` feature is on.
+
+Build a loader with the absolute working directory. Supply the process
+environment with `.with_env(|name| std::env::var_os(name))` or pass an
+isolated lookup. Without this call the loader reads no environment variables.
+
+`load` selects the flag path, the environment path, the first directory
+with a recognized file walking up through the nearest `.git` marker, or the
+tool directory under `XDG_CONFIG_HOME` (falling back to `$HOME/.config`).
+Outside a repository the walk reaches the filesystem root. Only a fixed
+tool compatibility rule can extend it above a repository. Ambiguous
+directories and bad selections fail. Missing implicit configuration uses
+the validated empty document. `validate` requires a file.
+
+`Loaded::origins` maps each effective leaf path to its source, file and
+tool-assessed trust. Sequence indices are decimal path segments. A value
+explicitly set to its default still comes from the file. The tool decides
+which values it can use, including those from an explicit path.
+
+## Try the sample
+
+Build from the workspace, then run in a fresh directory.
+
+```sh
+cargo build -p zunder-config --example sample --features json,yaml
+tool="$PWD/target/debug/examples/sample"
+cd "$(mktemp -d)"
+"$tool" config init
+"$tool" config validate --config sample.toml
+```
+
+`init` accepts an explicit TOML target via `--config`. It stages a validated
+starter beside its destination and publishes without replacement. The
+optional `json` and `yaml` codecs only read transition files.
+
+Regenerate the sample schema from the workspace after a type change.
+
+```sh
+cargo run -p zunder-config --features schema --example schema > crates/zunder-config/examples/sample/schema.json
+pnpm exec oxfmt crates/zunder-config/examples/sample/schema.json
+cargo test -p zunder-config --locked
+cargo test -p zunder-config --all-features --locked
+```

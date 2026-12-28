@@ -1,0 +1,299 @@
+#[path = "../examples/sample/config.rs"]
+mod config;
+use config::Sample;
+use std::fs;
+use tempfile::tempdir;
+use zunder_config::{Loader, Source};
+
+#[test]
+fn explicit_selection_tracks_supplied_and_defaulted_values_separately() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("chosen.toml");
+    fs::write(&path, "[server]\nport = 8080\ntoken = 'PRIVATE_SENTINEL'").unwrap();
+    let loaded = Loader::<Sample>::new(dir.path()).load(Some(&path)).unwrap();
+    assert_eq!(loaded.value.server.port, 8080);
+    assert_eq!(
+        loaded.value.server.token.as_deref(),
+        Some("PRIVATE_SENTINEL")
+    );
+    let port = loaded.origin(&["server", "port"]).unwrap();
+    assert_eq!(port.source, Source::Flag);
+    assert_eq!(port.file.as_deref(), Some(path.as_path()));
+    assert!(port.trust);
+    let token = loaded.origin(&["server", "token"]).unwrap();
+    assert!(!token.trust);
+    let host = loaded.origin(&["server", "hosts", "0"]).unwrap();
+    assert_eq!(host.source, Source::Default);
+    assert!(host.file.is_none());
+    assert!(host.trust);
+}
+
+#[test]
+fn selects_one_file_in_precedence_order_without_merging() {
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("repo");
+    let cwd = repo.join("near/work");
+    let xdg = dir.path().join("xdg");
+    fs::create_dir_all(&cwd).unwrap();
+    fs::create_dir_all(repo.join(".git")).unwrap();
+    fs::create_dir_all(xdg.join("sample")).unwrap();
+    let paths = [
+        (Source::Flag, cwd.join("flag.toml")),
+        (Source::Environment, cwd.join("env.toml")),
+        (Source::Ancestor, repo.join("near/sample.toml")),
+        (Source::Ancestor, repo.join("sample.toml")),
+        (Source::Xdg, xdg.join("sample/sample.toml")),
+    ];
+    for (i, (_, path)) in paths.iter().enumerate() {
+        fs::write(path, format!("[server]\nport = {}", i + 1)).unwrap();
+    }
+    fs::write(
+        &paths[4].1,
+        "[server]\nport = 5\ntoken = 'PRIVATE_SENTINEL'",
+    )
+    .unwrap();
+    for (i, (source, path)) in paths.iter().enumerate() {
+        let loader = Loader::<Sample>::new(&cwd).with_env(|name| match name {
+            "SAMPLE_CONFIG" if i <= 1 => Some("env.toml".into()),
+            "XDG_CONFIG_HOME" => Some(xdg.clone().into_os_string()),
+            _ => None,
+        });
+        let loaded = loader
+            .load((i == 0).then_some(std::path::Path::new("flag.toml")))
+            .unwrap();
+        assert_eq!(loaded.value.server.port, i as u16 + 1);
+        assert_eq!(loaded.value.server.token.is_some(), i == 4);
+        let port = loaded.origin(&["server", "port"]).unwrap();
+        assert_eq!(port.source, *source);
+        assert_eq!(port.file.as_ref(), Some(path));
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn stops_at_worktree_marker_unless_tool_declares_compatibility() {
+    use zunder_config::Config;
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Compat(Sample);
+    impl Config for Compat {
+        const FILES: &'static [&'static str] = Sample::FILES;
+        const ENV: &'static str = Sample::ENV;
+        const XDG_DIR: &'static str = Sample::XDG_DIR;
+        const SEARCH_ABOVE_ROOT: bool = true;
+        type Trust = bool;
+        fn trust(&self, source: Source, file: Option<&std::path::Path>, key: &[String]) -> bool {
+            self.0.trust(source, file, key)
+        }
+        fn valid(&self) -> bool {
+            self.0.valid()
+        }
+        fn starter() -> Self {
+            Self(Sample::starter())
+        }
+    }
+    let dir = tempdir().unwrap();
+    let repo = dir.path().join("worktree");
+    let cwd = repo.join("work");
+    fs::create_dir_all(&cwd).unwrap();
+    let parent = dir.path().join("sample.toml");
+    fs::write(&parent, "server.port = 15").unwrap();
+    let normal = Loader::<Sample>::new(&cwd);
+    assert_eq!(normal.load(None).unwrap().value.server.port, 15);
+    fs::write(repo.join(".git"), "gitdir: ../main/.git/worktrees/worktree").unwrap();
+    fs::create_dir_all(dir.path().join(".config/sample")).unwrap();
+    fs::write(
+        dir.path().join(".config/sample/sample.toml"),
+        "server.port = 16",
+    )
+    .unwrap();
+    let normal = normal.with_env(|k| match k {
+        "XDG_CONFIG_HOME" => Some("relative".into()),
+        "HOME" => Some(dir.path().into()),
+        _ => None,
+    });
+    let xdg = normal.load(None).unwrap();
+    assert_eq!(xdg.value.server.port, 16);
+    assert_eq!(xdg.origin(&["server", "port"]).unwrap().source, Source::Xdg);
+    let compat = Loader::<Compat>::new(&cwd).load(None).unwrap();
+    let above = compat.origin(&["server", "port"]).unwrap();
+    assert_eq!(above.source, Source::AboveRoot);
+    assert_eq!(above.file.as_ref(), Some(&parent));
+    assert!(!above.trust);
+    fs::write(repo.join("sample.toml"), "server.port = 17").unwrap();
+    assert_eq!(normal.load(None).unwrap().value.server.port, 17);
+}
+
+#[test]
+fn ambiguity_lists_every_conflict_even_with_transition_codecs_off() {
+    let dir = tempdir().unwrap();
+    let loader = Loader::<Sample>::new(dir.path());
+    for name in ["sample.toml", "sample.yaml", "sample.json"] {
+        fs::write(dir.path().join(name), "").unwrap();
+    }
+    let error = loader.load(None).err().unwrap().to_string();
+    for name in ["sample.toml", "sample.yaml", "sample.json"] {
+        assert!(error.contains(name));
+    }
+    assert!(
+        loader
+            .load(Some(std::path::Path::new("sample.toml")))
+            .is_ok()
+    );
+}
+
+#[test]
+fn validate_requires_a_file_and_shares_load_checks() {
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let loader = Loader::<Sample>::new(dir.path());
+    let defaults = loader.load(None).unwrap();
+    assert_eq!(defaults.value, Sample::default());
+    assert!(
+        defaults
+            .origins
+            .values()
+            .all(|o| o.source == Source::Default && o.file.is_none())
+    );
+    assert_eq!(loader.validate(None).err().unwrap().code, "config.missing");
+    let file = dir.path().join("sample.toml");
+    for text in [
+        "server.port = 0",
+        "server.port = 'PRIVATE_SENTINEL'",
+        "PRIVATE_SENTINEL = [",
+    ] {
+        fs::write(&file, text).unwrap();
+        let err = loader.validate(None).err().unwrap();
+        assert_eq!(err, loader.load(None).err().unwrap());
+        assert!(!format!("{err:?} {err}").contains("PRIVATE_SENTINEL"));
+        assert!(err.to_string().contains("sample.toml"));
+        assert_eq!(fs::read_to_string(&file).unwrap(), text);
+    }
+}
+
+#[test]
+fn a_bad_selection_never_falls_through_to_a_valid_parent() {
+    let dir = tempdir().unwrap();
+    let work = dir.path().join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(dir.path().join("sample.toml"), "server.port = 5").unwrap();
+    let loader = Loader::<Sample>::new(&work);
+    let absent = work.join("absent.toml");
+    assert!(loader.load(Some(&absent)).is_err());
+    let env = Loader::<Sample>::new(&work)
+        .with_env(|k| (k == "SAMPLE_CONFIG").then(|| absent.clone().into_os_string()));
+    assert!(env.load(None).is_err());
+    let selected = work.join("sample.toml");
+    fs::create_dir(&selected).unwrap();
+    assert!(loader.load(None).is_err());
+    fs::remove_dir(&selected).unwrap();
+    for bytes in [&b"unknown = true"[..], &[0xff], b"server.port = 0"] {
+        fs::write(&selected, bytes).unwrap();
+        assert!(loader.load(None).is_err());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        fs::remove_file(&selected).unwrap();
+        symlink("missing", &selected).unwrap();
+        assert!(loader.load(None).is_err());
+        fs::remove_file(&selected).unwrap();
+        symlink("/dev/null", &selected).unwrap();
+        assert!(loader.load(None).is_err());
+    }
+}
+
+#[test]
+fn transition_reads_match_toml_and_never_rewrite_the_source() {
+    let dir = tempdir().unwrap();
+    let loader = Loader::<Sample>::new(dir.path());
+    let expected = Sample {
+        server: config::Server {
+            port: 45,
+            token: Some("PRIVATE_SENTINEL".into()),
+            hosts: vec!["a".into(), "b".into()],
+        },
+    };
+    for (name, enabled, text, invalid) in [
+        (
+            "sample.toml",
+            true,
+            "[server]\nport = 45\ntoken = 'PRIVATE_SENTINEL'\nhosts = ['a', 'b']",
+            "server.port = '45'",
+        ),
+        (
+            "sample.json",
+            cfg!(feature = "json"),
+            r#"{"server":{"port":45,"token":"PRIVATE_SENTINEL","hosts":["a","b"]}}"#,
+            r#"{"server":{"port":"45"}}"#,
+        ),
+        (
+            "sample.yaml",
+            cfg!(feature = "yaml"),
+            "server:\n  port: 45\n  token: PRIVATE_SENTINEL\n  hosts: [a, b]",
+            "server:\n  port: '45'",
+        ),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, text).unwrap();
+        if enabled {
+            let loaded = loader.load(None).unwrap();
+            assert_eq!(loaded.value, expected);
+            assert_eq!(loader.validate(None).unwrap().value, expected);
+            assert_eq!(
+                loaded.origin(&["server", "hosts", "1"]).unwrap().source,
+                Source::Ancestor
+            );
+        } else {
+            assert_eq!(loader.load(None).err().unwrap().code, "config.codec");
+            fs::write(&path, "server.port = 45").unwrap();
+            assert!(loader.load(None).is_err());
+            fs::write(&path, text).unwrap();
+        }
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        fs::write(&path, invalid).unwrap();
+        assert!(loader.validate(None).is_err());
+        fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn changing_sources_recomputes_trust_including_defaults() {
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let loader = Loader::<Sample>::new(dir.path());
+    let file = dir.path().join("sample.toml");
+    fs::write(&file, "server.hosts = ['localhost']").unwrap();
+    let explicit = loader.load(Some(&file)).unwrap();
+    let host = ["server", "hosts", "0"];
+    assert!(!explicit.origin(&host).unwrap().trust);
+    fs::remove_file(file).unwrap();
+    let defaults = loader.load(None).unwrap();
+    assert_eq!(explicit.value, defaults.value);
+    assert!(defaults.origin(&host).unwrap().trust);
+}
+
+#[test]
+fn invalid_defaults_fail_even_without_a_file() {
+    use zunder_config::Config;
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct RequiredPort(Sample);
+    impl Config for RequiredPort {
+        const FILES: &'static [&'static str] = Sample::FILES;
+        const ENV: &'static str = Sample::ENV;
+        const XDG_DIR: &'static str = Sample::XDG_DIR;
+        type Trust = ();
+        fn trust(&self, _: Source, _: Option<&std::path::Path>, _: &[String]) {}
+        fn valid(&self) -> bool {
+            self.0.server.port != 8080
+        }
+        fn starter() -> Self {
+            Self(Sample::starter())
+        }
+    }
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let loader = Loader::<RequiredPort>::new(dir.path());
+    assert_eq!(loader.load(None).err().unwrap().code, "config.defaults");
+    assert!(loader.init(None).is_err());
+    assert!(!dir.path().join("sample.toml").exists());
+}
