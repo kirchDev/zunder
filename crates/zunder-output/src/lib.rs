@@ -158,6 +158,10 @@ impl Output<'_> {
             let Some((_, child)) = level.subcommand() else {
                 break;
             };
+            // Clap stores external arguments under "" even when the tail is empty.
+            if child.contains_id("") {
+                break;
+            }
             level = child;
         }
         let Self::Formatted {

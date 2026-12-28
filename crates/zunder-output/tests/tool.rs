@@ -1,5 +1,6 @@
 use clap::{CommandFactory, FromArgMatches, Parser, Subcommand};
 use serde_json::{Value, json};
+use std::ffi::{OsStr, OsString};
 use zunder_diagnostic::{Diagnostic, Location};
 use zunder_output::{Json, Outcome, Output, with_output};
 use zunder_term::{CheckedWriter, Stream};
@@ -385,4 +386,107 @@ fn missing_output_options_cannot_dispatch_or_panic() {
         |_, _| unreachable!(),
     );
     assert!(result.is_err());
+}
+
+#[derive(Parser)]
+enum Forwarder {
+    #[command(subcommand)]
+    Repo(RepoAction),
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
+}
+
+#[derive(Subcommand)]
+enum RepoAction {
+    #[command(external_subcommand)]
+    External(Vec<OsString>),
+}
+
+fn forward(prefix: &[&str], tail: &[&OsStr], output: Output) -> Capture {
+    let argv = std::iter::once("tool")
+        .chain(prefix.iter().copied())
+        .map(OsStr::new)
+        .chain(tail.iter().copied());
+    let matches = with_output(Forwarder::command())
+        .try_get_matches_from(argv)
+        .unwrap();
+    let args = match Forwarder::from_arg_matches(&matches).unwrap() {
+        Forwarder::External(args) | Forwarder::Repo(RepoAction::External(args)) => args,
+    };
+    let mut capture = Capture::default();
+    capture.status = output
+        .run(
+            &matches,
+            "plugin",
+            &mut CheckedWriter::new(Stream::Stdout, &mut capture.stdout),
+            || {
+                capture.calls += 1;
+                assert_eq!(args, tail);
+                Outcome {
+                    status: 0,
+                    result: Ok(json!({})),
+                }
+            },
+            |format, _| match format {
+                "raw" => Ok(args.last().unwrap().as_encoded_bytes().to_vec()),
+                _ => Ok(format.as_bytes().to_vec()),
+            },
+        )
+        .unwrap_or_else(|error| {
+            assert_eq!(error.code, "cli.invalid_arguments");
+            2
+        });
+    capture
+}
+
+#[test]
+fn external_commands_use_enclosing_output_options() {
+    let formatted = || Output::Formatted {
+        default: "human",
+        extra: &[],
+        json: Json::New,
+    };
+    let plugin = &["plugin".as_ref()];
+    let default = forward(&[], plugin, formatted());
+    assert_eq!((default.calls, default.status), (1, 0));
+    assert_eq!(default.stdout, b"human");
+    let raw = forward(&[], plugin, Output::Raw);
+    assert_eq!((raw.calls, raw.status), (1, 0));
+    assert_eq!(raw.stdout, b"plugin");
+
+    for (prefix, name) in [
+        (&["--json"][..], "plugin"),
+        (&["--format=json", "repo"], "plugin"),
+        (&["repo", "--json"], "plugin"),
+        (&["--json", "repo", "--format=json"], "plugin"),
+        (&["--json", "--"], "repo"),
+    ] {
+        let tail = [name, "--format=human", "--output-schema=bad"].map(OsStr::new);
+        let result = forward(prefix, &tail, formatted());
+        assert_eq!((result.calls, result.status), (1, 0));
+        assert_eq!(
+            result.stdout,
+            b"{\"command\":\"plugin\",\"data\":{},\"ok\":true,\"schemaVersion\":1}\n"
+        );
+    }
+
+    for options in [
+        &["--json", "repo", "--format=human"][..],
+        &["--output-schema=bad", "repo"],
+        &["--json", "--output-schema=legacy"],
+    ] {
+        let result = forward(options, plugin, formatted());
+        assert_eq!((result.calls, result.status), (0, 2));
+        assert!(result.stdout.is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn raw_external_commands_receive_non_utf8_arguments() {
+    use std::os::unix::ffi::OsStrExt;
+    let path = OsStr::from_bytes(b"file\xff");
+    let result = forward(&["--json", "repo"], &["plugin".as_ref(), path], Output::Raw);
+    assert_eq!((result.calls, result.status), (1, 0));
+    assert_eq!(result.stdout, b"file\xff");
 }
