@@ -231,14 +231,14 @@ fn short_arg(command: &Command, short: char) -> Option<&Arg> {
 // levels' occurrences at each command boundary. Keep originals in place so
 // removing a flag cannot turn its neighbor into an option value.
 pub(crate) fn options(root: &Command, settings: &Command, args: Vec<OsString>) -> Vec<OsString> {
-    let mut raw = RawArgs::new(args);
+    let raw = RawArgs::new(args);
     let mut cursor = raw.cursor();
     let Some(bin) = raw.next_os(&mut cursor) else {
         return Vec::new();
     };
     let mut parents = Vec::new();
     let mut level = Level::new(root, settings, bin.to_owned());
-    while !raw.is_end(&cursor) {
+    'args: while !raw.is_end(&cursor) {
         let token = raw.next(&mut cursor).unwrap();
         let value = token.to_value_os();
         let command = level.command;
@@ -284,32 +284,42 @@ pub(crate) fn options(root: &Command, settings: &Command, args: Vec<OsString>) -
                 (arg, attached.is_some())
             }
             Word::Short(mut shorts) => {
-                let (prefix, boundary) = cluster(root, command, &mut shorts, &mut level.globals);
-                if let Boundary::Command(child) = boundary {
-                    let rest = shorts.next_value_os();
-                    if rest.is_some_and(|tail| tail.starts_with("-")) {
-                        // Let clap diagnose a malformed cluster without manufacturing a long flag.
-                        level.args.push(value.to_owned());
-                        break;
-                    }
-                    parents.push(level);
-                    level = Level::new(
+                let mut part = value.to_owned();
+                loop {
+                    let (prefix, boundary) =
+                        cluster(root, level.command, &mut shorts, &mut level.globals);
+                    let Boundary::Command(child) = boundary else {
+                        level.args.push(part);
+                        if let Boundary::Value(arg) = boundary {
+                            break (arg, !shorts.is_empty());
+                        }
+                        continue 'args;
+                    };
+                    let next = Level::new(
                         child,
-                        settings.find_subcommand(child.get_name()).unwrap(),
+                        level.settings.find_subcommand(child.get_name()).unwrap(),
                         prefix,
                     );
-                    if let Some(rest) = rest {
-                        let mut tail = OsString::from("-");
-                        tail.push(rest);
-                        raw.insert(&cursor, [tail]);
+                    // clap checks the whole word for positional ownership before
+                    // skipping short flags already handled by ancestor commands.
+                    let rest = shorts.clone().next_value_os();
+                    let positional =
+                        rest.is_some() && matches!(next.word(&token, None), Word::Value);
+                    if !positional && rest.is_some_and(|tail| tail.starts_with("-")) {
+                        // Never turn a malformed suffix into a long option.
+                        level.args.push(part);
+                        break 'args;
                     }
-                    continue;
+                    parents.push(level);
+                    level = next;
+                    let Some(rest) = rest else { continue 'args };
+                    if positional {
+                        raw.seek(&mut cursor, clap_lex::SeekFrom::Current(-1));
+                        continue 'args;
+                    }
+                    part = OsString::from("-");
+                    part.push(rest);
                 }
-                level.args.push(value.to_owned());
-                let Boundary::Value(arg) = boundary else {
-                    continue;
-                };
-                (arg, shorts.next_value_os().is_some())
             }
         };
         if !attached && !arg.is_require_equals_set() {
