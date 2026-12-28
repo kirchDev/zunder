@@ -705,3 +705,101 @@ fn field_groups_work_without_a_generated_id_conflict() {
         });
     }
 }
+
+#[test]
+fn shared_output_options_resolve_once_across_the_command() {
+    for (args, format) in [
+        (
+            vec!["demo", "--output-schema=v1", "check", "--json"],
+            "json",
+        ),
+        (vec!["demo", "check", "--output-schema=legacy"], "human"),
+    ] {
+        let app = App::new("demo", "1.0", |_: Tool, globals| {
+            Outcome::Success(globals.format.clone())
+        });
+        assert_eq!(
+            capture(app, &args),
+            (ExitCode::SUCCESS, format.into(), String::new())
+        );
+    }
+    for args in [
+        &["demo", "check", "--output-schema=v2"][..],
+        &[
+            "demo",
+            "--output-schema=v1",
+            "check",
+            "--output-schema=legacy",
+        ],
+        &["demo", "--json", "check", "--output-schema=legacy"],
+    ] {
+        rejected(no_dispatch(), args, "output");
+    }
+
+    #[derive(Subcommand)]
+    enum Shadow {
+        Run {
+            #[arg(long, alias = "output-schema")]
+            schema: String,
+        },
+    }
+    rejected(
+        App::new("demo", "1.0", |_: Shadow, _| panic!())
+            .builtin(zunder::Builtin::Info, |_, _| panic!()),
+        &["demo", "info"],
+        "--output-schema",
+    );
+}
+
+#[test]
+fn command_globals_supply_terminal_reporting_and_input_settings() {
+    let app = App::new("demo", "1.0", |_: Tool, globals| {
+        let options: zunder_term::ReportOptions = globals.into();
+        assert_eq!(options.color, zunder_term::ColorChoice::Always);
+        assert!(options.no_input && options.json);
+        assert_eq!(options.verbose, 2);
+        assert!(!options.quiet);
+        Outcome::Success("ok".into())
+    });
+    let args = [
+        "demo",
+        "-v",
+        "--color=always",
+        "check",
+        "--json",
+        "--no-input",
+        "-v",
+    ];
+    assert_eq!(capture(app, &args).1, "ok");
+}
+
+#[test]
+fn command_constraints_can_reference_registered_globals() {
+    #[derive(Subcommand)]
+    enum Tool {
+        Run {
+            #[arg(long, conflicts_with = "zunder.json")]
+            plain: bool,
+        },
+    }
+    let app = || App::new("demo", "1.0", |_: Tool, _| Outcome::Success("ok".into()));
+    assert_eq!(capture(app(), &["demo", "run", "--plain"]).1, "ok");
+    rejected(app(), &["demo", "run", "--plain", "--json"], "--json");
+}
+
+#[test]
+fn field_groups_cannot_shadow_registered_globals() {
+    #[derive(Subcommand)]
+    enum Tool {
+        Run {
+            #[arg(long, group = "zunder.json")]
+            plain: bool,
+        },
+    }
+    rejected(
+        App::new("demo", "1.0", |_: Tool, _| panic!())
+            .builtin(zunder::Builtin::Info, |_, _| panic!()),
+        &["demo", "info"],
+        "zunder.json",
+    );
+}

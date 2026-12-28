@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, ffi::OsString, io::Write, process::ExitCode};
 
-use clap::{Arg, ArgMatches, Command, Subcommand};
+use clap::{Arg, ArgGroup, ArgMatches, Command, Id, Subcommand};
 
 /// Completed results go to stdout. Errors and handled aborts go to stderr.
 /// Payloads are written verbatim, including any final newline.
@@ -109,13 +109,16 @@ impl<'a, C: Subcommand> App<'a, C> {
         stdout: impl Write,
         stderr: impl Write,
     ) -> ExitCode {
-        let tool = self.command;
-        self.command = globals::install(tool.clone(), &globals::flags(self.short_version));
+        let mut tool = self.command;
+        self.command = globals::install(
+            zunder_output::with_output(tool.clone()),
+            &globals::flags(self.short_version),
+        );
         if self.short_version {
             self.command = self.command.propagate_version(true);
         }
-        if let Err(message) =
-            validate(&self.command, &Inherited::default()).and_then(|ids| ids.check_groups(tool))
+        if let Err(message) = validate(&self.command, &Inherited::default(), &mut tool)
+            .and_then(|ids| ids.check_groups(tool))
         {
             return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
         }
@@ -169,12 +172,12 @@ struct Inherited<'a> {
     disable_help: bool,
 }
 
-struct ArgumentIds<'a> {
-    ids: HashSet<&'a str>,
+struct ArgumentIds {
+    ids: HashSet<Id>,
     children: Vec<Self>,
 }
 
-impl ArgumentIds<'_> {
+impl ArgumentIds {
     // clap materializes field-level groups only during build. Build the tool
     // without generated flags so a colliding group cannot panic before validation.
     fn check_groups(&self, tool: Command) -> Result<(), String> {
@@ -188,7 +191,7 @@ impl ArgumentIds<'_> {
 
     fn check_level(&self, tool: &Command) -> Result<(), String> {
         for group in tool.get_groups() {
-            if self.ids.contains(group.get_id().as_str()) {
+            if self.ids.contains(group.get_id()) && group.get_args().next().is_some() {
                 return Err(format!("duplicate argument '{}'", group.get_id()));
             }
         }
@@ -203,7 +206,8 @@ impl ArgumentIds<'_> {
 fn validate<'a>(
     command: &'a Command,
     inherited: &Inherited<'a>,
-) -> Result<ArgumentIds<'a>, String> {
+    tool: &mut Command,
+) -> Result<ArgumentIds, String> {
     let mut names = HashSet::new();
     let mut ids = HashSet::new();
     let mut flags = HashSet::new();
@@ -216,7 +220,7 @@ fn validate<'a>(
     };
     let disable_help = inherited.disable_help || command.is_disable_help_flag_set();
     if !disable_help {
-        ids.insert("help");
+        ids.insert(Id::from("help"));
         add("--help".into())?;
         add("-h".into())?;
     }
@@ -239,10 +243,11 @@ fn validate<'a>(
                 && command.clone().version("").is_disable_version_flag_set()
         };
     if has_version && !disable_version {
-        ids.insert("version");
+        ids.insert(Id::from("version"));
         add("--version".into())?;
         add("-V".into())?;
     }
+    let generated = ids.clone();
     for arg in inherited
         .globals
         .iter()
@@ -263,10 +268,24 @@ fn validate<'a>(
         {
             add(format!("-{short}"))?;
         }
-        if !ids.insert(arg.get_id().as_str()) {
+        if !ids.insert(arg.get_id().clone()) {
             return Err(format!("duplicate argument '{}'", arg.get_id()));
         }
     }
+    for group in command.get_groups() {
+        if ids.contains(group.get_id()) {
+            return Err(format!("duplicate argument '{}'", group.get_id()));
+        }
+    }
+
+    // Empty groups keep constraints such as conflicts_with valid on the copy.
+    // A field joining one during build reveals a collision with a reserved ID.
+    let registered = command
+        .get_arguments()
+        .skip(tool.get_arguments().count())
+        .map(|arg| arg.get_id().clone());
+    *tool = std::mem::take(tool).groups(registered.chain(generated).map(ArgGroup::new));
+
     if !command.is_disable_help_subcommand_set() {
         names.insert("help");
     }
@@ -279,7 +298,7 @@ fn validate<'a>(
         disable_help,
     };
     let mut children = Vec::new();
-    for child in command.get_subcommands() {
+    for (child, probe) in command.get_subcommands().zip(tool.get_subcommands_mut()) {
         for name in std::iter::once(child.get_name()).chain(child.get_all_aliases()) {
             if !names.insert(name) {
                 return Err(format!("duplicate command or alias '{name}'"));
@@ -299,7 +318,7 @@ fn validate<'a>(
         {
             add(format!("-{short}"))?;
         }
-        children.push(validate(child, &settings)?);
+        children.push(validate(child, &settings, probe)?);
     }
     Ok(ArgumentIds { ids, children })
 }

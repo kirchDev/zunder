@@ -12,12 +12,6 @@ pub struct Globals {
 pub(crate) fn flags(short_version: bool) -> Vec<Arg> {
     let flag = |id, name| Arg::new(id).long(name).action(ArgAction::Count);
     let mut flags = vec![
-        Arg::new("zunder.format")
-            .value_name("FORMAT")
-            .long("format")
-            .action(ArgAction::Append)
-            .help("Output format"),
-        flag("zunder.json", "json").help("Select JSON output"),
         Arg::new("zunder.color")
             .value_name("COLOR")
             .long("color")
@@ -52,30 +46,19 @@ pub(crate) fn install(command: Command, flags: &[Arg]) -> Command {
 
 impl Globals {
     pub(crate) fn resolve(
-        mut level: &ArgMatches,
+        matches: &ArgMatches,
         extra: &[(&str, &str)],
     ) -> Result<Self, clap::Error> {
-        let mut selected = None;
+        let mut level = matches;
         let mut path = Vec::new();
         let mut settings = Self {
-            format: "human".into(),
+            format: String::new(),
             color: ColorChoice::Auto,
             quiet: false,
             verbose: 0,
             no_input: false,
         };
         loop {
-            let formats = level
-                .get_many::<String>("zunder.format")
-                .into_iter()
-                .flatten()
-                .map(String::as_str);
-            let json = (level.get_count("zunder.json") > 0).then_some("json");
-            for value in formats.chain(json) {
-                if selected.replace(value).is_some_and(|prior| prior != value) {
-                    return Err(conflict("conflicting output formats"));
-                }
-            }
             if let Some(color) = level.get_one::<ColorChoice>("zunder.color") {
                 settings.color = *color;
             }
@@ -91,26 +74,47 @@ impl Globals {
             level = child;
         }
         if settings.quiet && settings.verbose > 0 {
-            return Err(conflict("--quiet and --verbose cannot be used together"));
+            return Err(clap::Error::raw(
+                clap::error::ErrorKind::ArgumentConflict,
+                "--quiet and --verbose cannot be used together\n",
+            ));
         }
-        if let Some(format) = selected {
-            if !matches!(format, "human" | "json")
-                && !extra.contains(&(path.join(" ").as_str(), format))
-            {
-                return Err(clap::Error::raw(
+        let path = path.join(" ");
+        let formats: Vec<_> = extra
+            .iter()
+            .filter_map(|&(command, format)| (command == path).then_some(format))
+            .collect();
+        let output = zunder_output::Output::Formatted {
+            default: "human",
+            extra: &formats,
+            json: zunder_output::Json::New,
+        };
+        settings.format = output
+            .format(matches)
+            .map_err(|error| {
+                clap::Error::raw(
                     clap::error::ErrorKind::InvalidValue,
-                    "unsupported output format for this command\n",
-                ));
-            }
-            settings.format = format.into();
-        }
+                    format!("output format: {}\n", error.message),
+                )
+            })?
+            .into();
         Ok(settings)
     }
 }
 
-fn conflict(message: &str) -> clap::Error {
-    clap::Error::raw(
-        clap::error::ErrorKind::ArgumentConflict,
-        format!("{message}\n"),
-    )
+impl From<&Globals> for zunder_term::ReportOptions<'_> {
+    fn from(globals: &Globals) -> Self {
+        Self {
+            no_input: globals.no_input,
+            json: globals.format == "json",
+            quiet: globals.quiet,
+            verbose: globals.verbose,
+            color: match globals.color {
+                ColorChoice::Auto => zunder_term::ColorChoice::Auto,
+                ColorChoice::Always => zunder_term::ColorChoice::Always,
+                ColorChoice::Never => zunder_term::ColorChoice::Never,
+            },
+            ..Self::default()
+        }
+    }
 }

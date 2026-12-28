@@ -8,3 +8,5 @@ publish = false
 
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
+zunder-output = { path = "../zunder-output" }
+zunder-term = { path = "../zunder-term" }
