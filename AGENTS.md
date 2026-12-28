@@ -6,7 +6,7 @@ zunder is the Rust framework kirchDev command-line tools are built on. The Node 
 
 | Command          | Note                                                                                                                       |
 | :--------------- | :------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm check`     | **The gate**, and what CI runs: `oxlint`, `oxfmt --check`, `tsc` and the permission-policy parity check (`check:policy`). |
+| `pnpm check`     | **The CI gate** runs `oxlint`, `oxfmt --check`, `tsc`, `check:policy` and `check:fixtures` (x86_64 Linux).                 |
 | `pnpm check:fix` | Fixes lint and format. `pnpm format` only checks.                                                                          |
 
 ## Meta layer
