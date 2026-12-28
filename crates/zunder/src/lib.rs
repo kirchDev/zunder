@@ -124,7 +124,7 @@ impl<'a, C: Subcommand> App<'a, C> {
             &globals::flags(self.short_version),
         );
         if let Err(message) = validate(&self.command, &Inherited::default(), &mut tool)
-            .and_then(|ids| ids.check_groups(tool))
+            .and_then(|ids| ids.check_groups(&mut tool))
         {
             return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
         }
@@ -132,7 +132,7 @@ impl<'a, C: Subcommand> App<'a, C> {
         let bare = self.bare.filter(|_| args.len() == 1);
         self.command = self.command.subcommand_required(bare.is_none());
         self.command.build();
-        let args = scope::options(&self.command, args);
+        let args = scope::options(&self.command, &tool, args);
         let outcome = self
             .command
             .try_get_matches_from_mut(args)
@@ -188,13 +188,13 @@ struct ArgumentIds {
 impl ArgumentIds {
     // clap materializes field-level groups only during build. Build the tool
     // without generated flags so a colliding group cannot panic before validation.
-    fn check_groups(&self, tool: Command) -> Result<(), String> {
-        let mut tool = tool
+    fn check_groups(&self, tool: &mut Command) -> Result<(), String> {
+        *tool = scope::with_probes(std::mem::take(tool))
             .disable_help_flag(true)
             .disable_version_flag(true)
             .disable_help_subcommand(true);
         tool.build();
-        self.check_level(&tool)
+        self.check_level(tool)
     }
 
     fn check_level(&self, tool: &Command) -> Result<(), String> {
