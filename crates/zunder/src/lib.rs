@@ -1,0 +1,220 @@
+//! Compose a tool's clap commands and run a single invocation.
+
+use std::{ffi::OsString, io::Write, process::ExitCode};
+
+use clap::{Command, Subcommand};
+
+/// Completed results go to stdout. Errors and handled aborts go to stderr.
+/// Payloads are written verbatim, including any final newline.
+pub enum Outcome {
+    Success(String),
+    Finding(String),
+    Error(String),
+    Abort(String),
+}
+
+impl Outcome {
+    fn render(self, mut stdout: impl Write, mut stderr: impl Write) -> ExitCode {
+        let (code, result) = match self {
+            Self::Success(text) => (0, stdout.write_all(text.as_bytes())),
+            Self::Finding(text) => (1, stdout.write_all(text.as_bytes())),
+            Self::Error(text) => (2, stderr.write_all(text.as_bytes())),
+            Self::Abort(text) => (130, stderr.write_all(text.as_bytes())),
+        };
+        ExitCode::from(if result.is_ok() { code } else { 2 })
+    }
+}
+
+mod globals;
+pub use globals::Globals;
+
+#[derive(Clone, Copy)]
+pub enum Builtin {
+    Completion,
+    Info,
+    SelfUpdate,
+}
+
+type Handler<'a, C> = Box<dyn FnOnce(C, &Globals) -> Outcome + 'a>;
+type BuiltinHandler<'a> = Box<dyn FnOnce(&Command, &Globals) -> Outcome + 'a>;
+
+/// A single invocation of a tool with clap-derived subcommands.
+pub struct App<'a, C> {
+    command: Command,
+    short_version: bool,
+    bare: Option<Box<dyn FnOnce() -> Outcome + 'a>>,
+    formats: Vec<(&'static str, &'static str)>,
+    builtins: Vec<(&'static str, BuiltinHandler<'a>)>,
+    handler: Handler<'a, C>,
+}
+
+impl<'a, C: Subcommand> App<'a, C> {
+    pub fn new(
+        name: &'static str,
+        version: &'static str,
+        handler: impl FnOnce(C, &Globals) -> Outcome + 'a,
+    ) -> Self {
+        Self {
+            command: C::augment_subcommands(Command::new(name)).version(version),
+            handler: Box::new(handler),
+            builtins: Vec::new(),
+            formats: Vec::new(),
+            short_version: false,
+            bare: None,
+        }
+    }
+
+    /// Allow an extra format on a canonical command path, such as `repo list`.
+    pub fn format(mut self, command: &'static str, format: &'static str) -> Self {
+        self.formats.push((command, format));
+        self
+    }
+
+    /// Reserve -v for a version-only response and keep --verbose for reporting.
+    pub fn short_version(mut self) -> Self {
+        self.short_version = true;
+        self
+    }
+
+    /// Register a handler and expose its command in help. No built-ins are enabled by default.
+    pub fn builtin(
+        mut self,
+        builtin: Builtin,
+        handler: impl FnOnce(&Command, &Globals) -> Outcome + 'a,
+    ) -> Self {
+        let name = match builtin {
+            Builtin::Completion => "completion",
+            Builtin::Info => "info",
+            Builtin::SelfUpdate => "self-update",
+        };
+        self.command = self.command.subcommand(Command::new(name));
+        self.builtins.push((name, Box::new(handler)));
+        self
+    }
+
+    /// Handle an invocation with just the program name.
+    pub fn bare(mut self, handler: impl FnOnce() -> Outcome + 'a) -> Self {
+        self.bare = Some(Box::new(handler));
+        self
+    }
+
+    pub fn run(self) -> ExitCode {
+        self.run_from(std::env::args_os(), std::io::stdout(), std::io::stderr())
+    }
+
+    /// Parse OS arguments including argv[0] and send output to the supplied streams.
+    pub fn run_from(
+        mut self,
+        args: impl IntoIterator<Item = impl Into<OsString>>,
+        stdout: impl Write,
+        stderr: impl Write,
+    ) -> ExitCode {
+        self.command = globals::install(self.command, &globals::flags(self.short_version));
+        if self.short_version {
+            self.command = self.command.propagate_version(true);
+        }
+        if let Err(message) = validate(&self.command, self.short_version) {
+            return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
+        }
+        let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
+        let bare = self.bare.filter(|_| args.len() == 1);
+        self.command = self.command.subcommand_required(bare.is_none());
+        let outcome = self
+            .command
+            .try_get_matches_from_mut(args)
+            .and_then(|mut matches| {
+                if let Some(handler) = bare {
+                    return Ok(handler());
+                }
+                let globals = Globals::resolve(&matches, &self.command, &self.formats)?;
+                for (name, handler) in self.builtins {
+                    if matches.subcommand_name() == Some(name) {
+                        return Ok(handler(&self.command, &globals));
+                    }
+                }
+                let command = C::from_arg_matches_mut(&mut matches)?;
+                Ok((self.handler)(command, &globals))
+            });
+        outcome
+            .unwrap_or_else(|error| {
+                if self.short_version && error.kind() == clap::error::ErrorKind::DisplayVersion {
+                    Outcome::Success(format!("{}\n", self.command.get_version().unwrap()))
+                } else if error.use_stderr() {
+                    Outcome::Error(error.to_string())
+                } else {
+                    Outcome::Success(error.to_string())
+                }
+            })
+            .render(stdout, stderr)
+    }
+}
+
+// clap's debug assertions do not protect optimized binaries.
+fn validate(command: &Command, propagate_version: bool) -> Result<(), String> {
+    use std::collections::HashSet;
+    let mut names = HashSet::new();
+    let mut ids = HashSet::new();
+    let mut flags = HashSet::new();
+    let mut add = |flag: String| {
+        if flags.insert(flag.clone()) {
+            Ok(())
+        } else {
+            Err(format!("duplicate flag '{flag}'"))
+        }
+    };
+    if !command.is_disable_help_flag_set() {
+        add("--help".into())?;
+        add("-h".into())?;
+    }
+    if propagate_version
+        || (command.get_version().is_some() && !command.is_disable_version_flag_set())
+    {
+        add("--version".into())?;
+        add("-V".into())?;
+    }
+    for arg in command.get_arguments() {
+        for long in arg
+            .get_long()
+            .into_iter()
+            .chain(arg.get_all_aliases().into_iter().flatten())
+        {
+            add(format!("--{long}"))?;
+        }
+        for short in arg
+            .get_short()
+            .into_iter()
+            .chain(arg.get_all_short_aliases().into_iter().flatten())
+        {
+            add(format!("-{short}"))?;
+        }
+        if !ids.insert(arg.get_id()) {
+            return Err(format!("duplicate argument '{}'", arg.get_id()));
+        }
+    }
+    if !command.is_disable_help_subcommand_set() {
+        names.insert("help");
+    }
+    for child in command.get_subcommands() {
+        for name in std::iter::once(child.get_name()).chain(child.get_all_aliases()) {
+            if !names.insert(name) {
+                return Err(format!("duplicate command or alias '{name}'"));
+            }
+        }
+        for long in child
+            .get_long_flag()
+            .into_iter()
+            .chain(child.get_all_long_flag_aliases())
+        {
+            add(format!("--{long}"))?;
+        }
+        for short in child
+            .get_short_flag()
+            .into_iter()
+            .chain(child.get_all_short_flag_aliases())
+        {
+            add(format!("-{short}"))?;
+        }
+        validate(child, propagate_version)?;
+    }
+    Ok(())
+}
