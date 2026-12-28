@@ -1284,6 +1284,20 @@ name = "zunder-diagnostic"
 version = "0.0.0"
 
 [[package]]
+name = "zunder-mcp"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zunder",
+ "zunder-diagnostic",
+ "zunder-output",
+ "zunder-term",
+]
+
+[[package]]
 name = "zunder-output"
 version = "0.0.0"
 dependencies = [

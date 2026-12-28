@@ -1,0 +1,143 @@
+use serde_json::{Value, json};
+use std::io;
+use zunder_mcp::Server;
+
+fn transcript(input: &[u8]) -> Vec<Value> {
+    let mut output = Vec::new();
+    Server {
+        name: "sample",
+        version: "1",
+        tools: &[],
+    }
+    .serve(input, &mut output)
+    .unwrap();
+    assert!(output.is_empty() || output.ends_with(b"\n"));
+    String::from_utf8(output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn only_complete_frames_reach_dispatch() {
+    let ping = r#"{"jsonrpc":"2.0","id":"7","method":"ping"}"#;
+    let line = ping.to_owned() + &" ".repeat((1 << 20) - 1 - ping.len());
+    let replies = transcript(format!("{line}\n{line} {ping}\n{{\n{ping}\n{ping}").as_bytes());
+    assert_eq!(replies.len(), 4);
+    assert_eq!(replies[0], json!({"jsonrpc":"2.0","id":"7","result":{}}));
+    assert_eq!(replies[1]["error"]["code"], -32600);
+    assert_eq!(replies[2]["error"]["code"], -32700);
+    assert_eq!(replies[3], replies[0]);
+}
+
+#[test]
+fn discovery_is_per_request_and_legacy_initialize_can_repeat() {
+    let meta = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}});
+    let mut input = String::new();
+    let mut request = |method: &str, params: Value| {
+        input.push_str(&format!(
+            "{}\n",
+            json!({"jsonrpc":"2.0","id":7,"method":method,"params":params})
+        ))
+    };
+    request("server/discover", json!({"_meta":meta}));
+    request("tools/list", json!({"_meta":meta}));
+    request("tools/list", json!({}));
+    request(
+        "tools/list",
+        json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"old"}}),
+    );
+    request(
+        "tools/list",
+        json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28"}}),
+    );
+    request("initialize", json!({}));
+    request("initialize", json!({"protocolVersion":42}));
+    for version in ["2025-06-18", "2025-11-25", "unknown"] {
+        request("initialize", json!({"protocolVersion":version}));
+        request("tools/list", json!({}));
+    }
+    request("tools/call", json!({"name":"private"}));
+    request("unknown", json!({}));
+    request("ping", json!([]));
+    input.push_str(
+        r#"{"jsonrpc":"2.0","method":"notifications/initialized"}
+{"jsonrpc":"2.0","method":"tools/call","params":{"name":"private"}}
+{"jsonrpc":"2.0","method":"ping","id":1.5}
+"#,
+    );
+    let r = transcript(input.as_bytes());
+    assert_eq!(r.len(), 17);
+    assert_eq!(r[0]["result"]["supportedVersions"], json!(["2026-07-28"]));
+    assert_eq!(r[1]["result"]["tools"], json!([]));
+    for reply in &r[..2] {
+        assert_eq!(reply["id"], 7);
+        let result = &reply["result"];
+        assert_eq!(result["resultType"], "complete");
+        assert_eq!(
+            result["_meta"]["io.modelcontextprotocol/serverInfo"]["name"],
+            "sample"
+        );
+        assert_eq!(result["ttlMs"], 3600000);
+        assert_eq!(result["cacheScope"], "public");
+    }
+    for i in [2, 4, 5, 6, 13, 15] {
+        assert_eq!(r[i]["error"]["code"], -32602);
+    }
+    assert_eq!(r[3]["error"]["code"], -32022);
+    assert_eq!(r[3]["error"]["data"]["supported"], json!(["2026-07-28"]));
+    for (i, v) in [(7, "2025-06-18"), (9, "2025-11-25"), (11, "2025-11-25")] {
+        assert_eq!(r[i]["result"]["protocolVersion"], v);
+        assert_eq!(r[i + 1]["result"], json!({"tools":[]}));
+    }
+    assert_eq!(r[14]["error"]["code"], -32601);
+    assert_eq!(r[16]["error"]["code"], -32600);
+}
+
+#[test]
+fn broken_output_stops_the_connection_after_the_first_failed_frame() {
+    use std::io::{self, Write};
+    #[derive(Default)]
+    struct Sink {
+        writes: usize,
+    }
+    impl Write for Sink {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            if self.writes == 1 {
+                Ok(bytes.len().min(2))
+            } else {
+                Err(io::ErrorKind::BrokenPipe.into())
+            }
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut sink = Sink::default();
+    let input = b"{\n{\n";
+    let err = Server {
+        name: "sample",
+        version: "1",
+        tools: &[],
+    }
+    .serve(&input[..], &mut sink)
+    .unwrap_err();
+    assert_eq!(err.kind(), io::ErrorKind::BrokenPipe);
+    assert_eq!(sink.writes, 2);
+}
+
+#[test]
+fn server_metadata_must_leave_room_for_a_bounded_call_result() {
+    let name = "a".repeat(48 * 1024);
+    let server = Server {
+        name: &name,
+        version: "1",
+        tools: &[],
+    };
+    assert_eq!(
+        server.serve(io::empty(), io::sink()).unwrap_err().kind(),
+        io::ErrorKind::InvalidInput
+    );
+}

@@ -3,6 +3,7 @@ members = [
   "crates/zunder",
   "crates/zunder-config",
   "crates/zunder-diagnostic",
+  "crates/zunder-mcp",
   "crates/zunder-output",
   "crates/zunder-platform",
   "crates/zunder-term",
