@@ -370,3 +370,47 @@ fn symlinked_working_directory_uses_the_physical_repository_boundary() {
     assert!(loader.load(None).is_err());
     assert!(loader.validate(None).is_err());
 }
+
+#[cfg(feature = "yaml")]
+#[test]
+fn yaml_field_indices_cannot_supply_trusted_defaults() {
+    let dir = tempdir().unwrap();
+    let work = dir.path().canonicalize().unwrap().join("work");
+    fs::create_dir(&work).unwrap();
+    fs::write(dir.path().join("sample.toml"), "server.port = 5").unwrap();
+    let path = work.join("sample.yaml");
+    let loader = Loader::<Sample>::new(&work);
+
+    for (flag, source) in [
+        (None, Source::Ancestor),
+        (Some(path.as_path()), Source::Flag),
+    ] {
+        for invalid in [
+            "0: {token: synthetic, hosts: [remote]}",
+            "server: {1: synthetic, 2: [remote]}",
+        ] {
+            fs::write(&path, invalid).unwrap();
+            let error = loader.load(flag).err().expect("accepted YAML field index");
+            assert_eq!(error.code, "config.invalid");
+            assert_eq!(loader.validate(flag).err().unwrap(), error);
+            assert!(error.to_string().contains("sample.yaml"));
+            assert!(!format!("{error:?} {error}").contains("synthetic"));
+        }
+
+        fs::write(&path, "server: {token: synthetic, hosts: [remote]}").unwrap();
+        for loaded in [loader.load(flag).unwrap(), loader.validate(flag).unwrap()] {
+            assert_eq!(loaded.value.server.token.as_deref(), Some("synthetic"));
+            assert_eq!(loaded.value.server.hosts, ["remote"]);
+            for key in [&["server", "token"][..], &["server", "hosts", "0"]] {
+                let origin = loaded.origin(key).unwrap();
+                assert_eq!(origin.source, source);
+                assert_eq!(origin.file.as_ref(), Some(&path));
+                assert!(!origin.trust);
+            }
+            let port = loaded.origin(&["server", "port"]).unwrap();
+            assert_eq!(port.source, Source::Default);
+            assert!(port.file.is_none());
+            assert!(port.trust);
+        }
+    }
+}

@@ -64,13 +64,20 @@ impl<C: Config> Loaded<C> {
         source: Source,
         file: Option<&Path>,
     ) -> Result<(), ()> {
+        // Serde accepts positional structs and numeric field indices. Neither
+        // can be matched to the named fields used for provenance.
+        if let (Value::Map(_), Some(input)) = (value, raw) {
+            let Value::Map(fields) = input else {
+                return Err(());
+            };
+            if fields.keys().any(|key| !matches!(key, Value::String(_))) {
+                return Err(());
+            }
+        }
         match value {
             Value::Option(Some(inner)) | Value::Newtype(inner) => {
                 return self.record(inner, raw, path, source, file);
             }
-            // Serde accepts positional structs, but their indices cannot
-            // identify the named fields whose origins we need to record.
-            Value::Map(_) if matches!(raw, Some(Value::Seq(_))) => return Err(()),
             Value::Map(map) if !map.is_empty() => {
                 for (key, child) in map {
                     let Value::String(name) = key else {
