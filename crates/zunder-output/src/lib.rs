@@ -195,6 +195,14 @@ impl Output<'_> {
         })
     }
 
+    /// Validate the selection for handlers that return an already rendered payload.
+    pub fn format<'a>(&'a self, matches: &'a ArgMatches) -> Result<&'a str, Diagnostic> {
+        match self.resolve(matches)? {
+            Selection::V1 => Ok("json"),
+            Selection::Tool(format) => Ok(format),
+        }
+    }
+
     /// Validate before dispatch and deliver exactly one command outcome.
     /// `render` receives "raw", "human", a custom format or "json" for distinct legacy JSON.
     /// Route returned diagnostics to stderr, even after a partial stdout write.
