@@ -83,7 +83,7 @@ impl Product {
         Ok(p)
     }
 
-    pub fn validate_target(&self, root: &Path) -> io::Result<()> {
+    pub fn validate_target(&self, root: &Path) -> io::Result<Vec<PathBuf>> {
         #[derive(Deserialize)]
         struct Metadata {
             packages: Vec<Package>,
@@ -91,6 +91,7 @@ impl Product {
         #[derive(Deserialize)]
         struct Package {
             manifest_path: PathBuf,
+            rust_version: Option<String>,
             targets: Vec<Target>,
         }
         #[derive(Deserialize)]
@@ -101,7 +102,7 @@ impl Product {
         }
 
         // Cargo resolves implicit targets and explicit paths together. Inspect only
-        // this manifest, without loading project config or resolving dependencies.
+        // workspace members without loading project config or resolving dependencies.
         let manifest = root.join("Cargo.toml").canonicalize()?;
         let output = Command::new("cargo")
             .current_dir(manifest.ancestors().last().unwrap())
@@ -126,7 +127,15 @@ impl Product {
         }) {
             return Err(Error::other("binary name does not match Cargo target"));
         }
-        Ok(())
+        Ok(metadata
+            .packages
+            .into_iter()
+            .filter(|p| {
+                p.manifest_path != manifest
+                    && p.rust_version.as_deref() != Some(env!("CARGO_PKG_RUST_VERSION"))
+            })
+            .map(|p| p.manifest_path)
+            .collect())
     }
 
     pub fn binstall(&self, key: &str) -> String {
