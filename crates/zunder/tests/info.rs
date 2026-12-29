@@ -355,6 +355,8 @@ struct Gateway {
 
 #[derive(Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 struct Mixed {
+    single_first: Option<OneFirst<ports::Server>>,
+    list_first: Option<ManyFirst<ports::Server>>,
     #[serde(skip_serializing_if = "skip_fallback")]
     entries: Option<Entries>,
     #[serde(skip_serializing_if = "skip_endpoint")]
@@ -960,6 +962,73 @@ enum ManyFirst<T = Server> {
     Pair(String, u32),
     Label(String),
     One(T),
+}
+
+#[path = "../../zunder-config/examples/sample/config.rs"]
+mod ports;
+
+#[test]
+fn server_lists_accept_integral_ports_by_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("PRIVATE.json");
+    let loader = Loader::<Mixed>::new(dir.path());
+    let build = release();
+    const SINGLE: &[&[&str]] = &[&["single_first"]];
+    const LIST: &[&[&str]] = &[&["list_first"]];
+    for public in [SINGLE, LIST] {
+        let name = public[0][0];
+        let app = || {
+            sample(
+                Info::new(&build).config(Loader::<Mixed>::new(dir.path()), public, |trusted| {
+                    if *trusted { "trusted" } else { "untrusted" }
+                }),
+            )
+        };
+        let args = ["sample", "info", "--config=PRIVATE.json", "-vv"];
+        for (port, valid) in [
+            ("81", true),
+            ("81.0", true),
+            ("8.1e1", true),
+            ("81.5", false),
+            ("81.000001", false),
+            ("65536.0", false),
+        ] {
+            let item = format!(r#"{{"port":{port}}}"#);
+            let direct = serde_json::from_str::<ports::Sample>(&format!(r#"{{"server":{item}}}"#));
+            assert_eq!(direct.is_ok(), valid);
+            for (input, key) in [
+                (item.clone(), &[name, "port"][..]),
+                (format!("[{item}]"), &[name, "0", "port"][..]),
+            ] {
+                let doc = format!(r#"{{"{name}":{input}}}"#);
+                fs::write(&path, &doc).unwrap();
+                assert_eq!(serde_json::from_str::<Mixed>(&doc).is_ok(), valid);
+                if !valid {
+                    check_invalid_collection(&path, public);
+                    continue;
+                }
+                for result in [loader.load(Some(&path)), loader.validate(Some(&path))] {
+                    let loaded = result.unwrap_or_else(|e| panic!("{doc}: {e:?}"));
+                    let origin = loaded.origin(key).unwrap();
+                    assert_eq!(origin.source, Source::Flag);
+                    assert_eq!(origin.file.as_deref(), Some(path.as_path()));
+                }
+                let (out, err) = capture(app(), &args, 0);
+                assert!(err.is_empty() && out.contains(&format!("{name}: flag (untrusted)")));
+                let json = capture(app(), &[&args[..], &["--json"]].concat(), 0);
+                assert_eq!(
+                    json,
+                    capture(app(), &[&args[..], &["--format", "json"]].concat(), 0)
+                );
+                let doc: Value = serde_json::from_str(&json.0).unwrap();
+                assert!(json.1.is_empty());
+                assert_eq!(
+                    doc["data"]["config"]["keys"],
+                    json!([{"key":name,"source":"flag","trust":"untrusted"}])
+                );
+            }
+        }
+    }
 }
 
 #[derive(Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]

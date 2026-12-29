@@ -449,9 +449,17 @@ impl<'a> Shape<'a> {
             Value::String(_) | Value::Char(_) => Self::has_type(node, "string"),
             Value::Option(None) | Value::Unit => Self::has_type(node, "null"),
             Value::Bytes(_) => Self::has_type(node, "array"),
-            Value::F32(_) | Value::F64(_) => Self::has_type(node, "number"),
+            Value::F32(n) => Self::matches_float(node, f64::from(*n)),
+            Value::F64(n) => Self::matches_float(node, *n),
             _ => Self::has_type(node, "integer") || Self::has_type(node, "number"),
         }
+    }
+
+    // JSON Schema classifies integers by value. Leave the original number
+    // intact for the tool's deserializer to enforce its own type and range.
+    fn matches_float(node: &Json, n: f64) -> bool {
+        Self::has_type(node, "number")
+            || (n.is_finite() && n.fract() == 0.0 && Self::has_type(node, "integer"))
     }
 
     fn matches_object(
