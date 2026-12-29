@@ -190,16 +190,17 @@ impl Plan {
         };
         if let Some(cargo) = cargo {
             let stale = product.validate_target(root)?;
-            if let Some(mut text) = plan.section(
-                "Cargo.toml",
-                Some(&cargo),
-                "binstall",
-                "",
-                key.map(|k| product.binstall(k)),
-            ) {
-                plan.minimum(root, &mut text, stale)?;
-                plan.record("Cargo.toml", Some(cargo), Some(text));
-            }
+            let mut text = plan
+                .section(
+                    "Cargo.toml",
+                    Some(&cargo),
+                    "binstall",
+                    "",
+                    key.map(|k| product.binstall(k)),
+                )
+                .unwrap_or_else(|| cargo.text.clone());
+            plan.minimum(root, &mut text, stale)?;
+            plan.record("Cargo.toml", Some(cargo), Some(text));
         } else {
             plan.conflicts.push("Cargo.toml#binstall".into());
         }

@@ -680,6 +680,62 @@ fn rust_policy_survives_skipped_releases_and_local_edits() {
     assert_eq!(snapshot(&path), current);
 }
 
+fn check_binstall_and_minimum_conflicts(path: &Path, manifest: &str) {
+    let cargo = path.join("Cargo.toml");
+    let minimum = path.join(manifest);
+    let clean = snapshot(path);
+    edit(&cargo, "pkg-fmt = \"tgz\"", "pkg-fmt = \"zip\"");
+    edit(&minimum, "1.100.1", "1.96.0");
+    let edited = snapshot(path);
+    for command in ["status", "sync"] {
+        let report = run(path, &[command], 1);
+        assert_eq!(snapshot(path), edited);
+        assert!(report.contains("conflict Cargo.toml#binstall"), "{report}");
+        assert!(
+            report.contains(&format!("conflict {manifest}#package.rust-version")),
+            "{report}"
+        );
+    }
+
+    edit(&cargo, "pkg-fmt = \"zip\"", "pkg-fmt = \"tgz\"");
+    edit(&minimum, "1.96.0", "1.100.1");
+    assert!(run(path, &["sync"], 0).contains("current"));
+    run(path, &["status"], 0);
+    assert_eq!(snapshot(path), clean);
+}
+
+#[test]
+fn binstall_conflict_reports_root_minimum_too() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    check_binstall_and_minimum_conflicts(&path, "Cargo.toml");
+}
+
+#[test]
+fn binstall_conflict_reports_member_minimum_too() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    let member = path.join("crates/extra");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(member.join("src/lib.rs"), "").unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"extra\"\nversion = \"0.1.0\"\nrust-version = \"1.100.1\"\n",
+    )
+    .unwrap();
+    let cargo = path.join("Cargo.toml");
+    let original = fs::read_to_string(&cargo).unwrap();
+    fs::write(
+        &cargo,
+        format!("{original}\n[workspace]\nmembers = [\"crates/*\"]\nexclude = [\".zunder\"]\n"),
+    )
+    .unwrap();
+    run(&path, &["sync"], 0);
+    check_binstall_and_minimum_conflicts(&path, "crates/extra/Cargo.toml");
+}
+
 #[test]
 fn rust_policy_checks_each_workspace_member() {
     let tmp = tempdir().unwrap();
