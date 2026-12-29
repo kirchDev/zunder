@@ -194,6 +194,7 @@ impl Plan {
             product.repository, product.tag_prefix, product.bin, product.npm, product.env
         );
         for (path, wanted) in [
+            ("deny.toml", Some(include_str!("../../../deny.toml").into())),
             ("src/release.rs", Some(identity)),
             ("install.sh", key.map(|k| product.installer(k))),
             (

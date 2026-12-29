@@ -129,6 +129,40 @@ fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>, u32)> {
 }
 
 #[test]
+fn sync_manages_cargo_deny_policy() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let policy = path.join("deny.toml");
+    let canonical = include_bytes!("../../../deny.toml").as_slice();
+    assert_eq!(fs::read(&policy).unwrap(), canonical);
+
+    // A project synced before the policy existed has no checksum for it.
+    let state = path.join(".zunder/state.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let checksums = old["checksums"].as_object_mut().unwrap();
+    assert!(checksums.remove("deny.toml").is_some());
+    fs::write(&state, old.to_string()).unwrap();
+    fs::remove_file(&policy).unwrap();
+    assert!(run(&path, &["sync"], 0).contains("change deny.toml"));
+    assert_eq!(fs::read(&policy).unwrap(), canonical);
+    let synced = snapshot(&path);
+    run(&path, &["sync"], 0);
+    assert_eq!(snapshot(&path), synced);
+
+    fs::write(&policy, "# local policy\n").unwrap();
+    let edited = snapshot(&path);
+    for command in ["status", "sync"] {
+        assert!(run(&path, &[command], 1).contains("conflict deny.toml"));
+        assert_eq!(snapshot(&path), edited);
+    }
+    fs::write(&policy, canonical).unwrap();
+    run(&path, &["sync"], 0);
+    run(&path, &["status"], 0);
+    assert_eq!(snapshot(&path), synced);
+}
+
+#[test]
 fn whole_plan() {
     let tmp = tempdir().unwrap();
     let path = tmp.path().join("demo");
@@ -136,8 +170,12 @@ fn whole_plan() {
     let cargo = path.join("Cargo.toml");
     let workflow = path.join(".github/workflows/release.yml");
     let original = fs::read_to_string(&workflow).unwrap();
-    assert!(original.contains("3b1af2c628e6a3e866888f04c92463b825495399 # bumpthis-v0.10.0"));
-    assert!(original.contains("cli-tag: bumpthis-v0.10.0"));
+    let (tag, sha) = include_str!("../../../scripts/bumpthis.pin")
+        .trim()
+        .split_once(' ')
+        .unwrap();
+    assert!(original.contains(&format!("@{sha} # {tag}")));
+    assert!(original.contains(&format!("cli-tag: {tag}")));
     let local = "  local:\n    runs-on: ubuntu-latest\n    steps: [{ run: echo local }]\n";
     fs::write(&workflow, format!("{original}{local}")).unwrap();
     let original =
@@ -252,10 +290,10 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "81e0e1a1ba03d3b03f8b9bf21ce4f1ab8f29f89d");
+    assert_eq!(meta["revision"], "6a6c130c647f1767b372e2ba2368ec919b7c0928");
     assert_eq!(
         meta["scaffold"],
-        "bca7a5873dd084bf0eddf66333682ecac17e87f739ac21ef68ddea14813f6bab"
+        "d0443808b760220c59d4a89fcc82a1a0c9ec3fdf08c689e084a69451dff635ad"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");

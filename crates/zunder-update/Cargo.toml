@@ -14,7 +14,7 @@ serde_json = "1"
 sha2 = "0.11"
 tar = { version = "0.4", default-features = false }
 tempfile = "3"
-zunder-version = { path = "../zunder-version" }
+zunder-version = { version = "0.0.0", path = "../zunder-version" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["process", "fs"] }
