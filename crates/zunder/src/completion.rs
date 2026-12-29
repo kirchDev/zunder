@@ -32,6 +32,41 @@ pub fn script(name: &str, shell: &str) -> Outcome {
         return Outcome::Error("invalid name for shell registration\n".into());
     }
     let var = variable(name);
+    if shell == "bash" {
+        return Outcome::Success(format!(
+            r#"_clap_complete_{function}() {{
+    local line=${{COMP_LINE-}} raw part prev= trim= reply i index=-1
+    local -a words=()
+    for ((i=0; i<=COMP_CWORD; i++)); do
+        raw=${{COMP_WORDS[i]-}}
+        part=$raw
+        if ((i == COMP_CWORD)) && [[ $raw != = ]]; then
+            part=${{2-$raw}}
+        fi
+        # Bash breaks at '='. Join only adjacent fragments of the same word.
+        if ((index >= 0)) && [[ $line == "$raw"* && ( $raw == = || $prev == = ) ]]; then
+            if ((i == COMP_CWORD)); then
+                trim=${{words[index]}}
+                [[ $raw == = ]] && trim+="="
+            fi
+            words[index]+=$part
+        else
+            index=$((index+1))
+            words[index]=$part
+        fi
+        line=${{line#*"$raw"}}
+        prev=$raw
+    done
+    COMPREPLY=()
+    while IFS= read -r reply || [[ -n $reply ]]; do
+        [[ $reply == "$trim"* ]] && COMPREPLY+=("${{reply#"$trim"}}")
+    done < <(_CLAP_COMPLETE_INDEX=$index _CLAP_IFS=$'\n' {var}=bash "{name}" -- "${{words[@]}}")
+}}
+complete -F _clap_complete_{function} {name}
+"#,
+            function = name.replace('-', "_")
+        ));
+    }
     if shell == "powershell" {
         // Pass AST tokens as arguments. Never evaluate the partial command line.
         return Outcome::Success(format!(
@@ -62,30 +97,12 @@ pub fn script(name: &str, shell: &str) -> Outcome {
     }
 }
 
-// Attached values already finish the option in this word.
-fn value_option<'a>(command: &'a Command, word: &str) -> Option<&'a Arg> {
-    let arg = if let Some(long) = word.strip_prefix("--") {
-        command.get_arguments().find(|arg| {
-            arg.get_long_and_visible_aliases()
-                .is_some_and(|names| names.contains(&long))
-        })?
+fn spelling(arg: &Arg) -> OsString {
+    if let Some(long) = arg.get_long() {
+        format!("--{long}").into()
     } else {
-        let mut shorts = word.strip_prefix('-')?.chars();
-        loop {
-            let short = shorts.next()?;
-            let arg = command.get_arguments().find(|arg| {
-                arg.get_short_and_visible_aliases()
-                    .is_some_and(|names| names.contains(&short))
-            })?;
-            if arg.get_action().takes_values() {
-                if !shorts.as_str().is_empty() {
-                    return None;
-                }
-                break arg;
-            }
-        }
-    };
-    arg.get_action().takes_values().then_some(arg)
+        format!("-{}", arg.get_short().unwrap()).into()
+    }
 }
 
 pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
@@ -157,14 +174,11 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
         } else if word == "--" {
             escaped = true;
         } else if !escaped {
-            let child = named.or_else(|| {
-                level
-                    .get_subcommands()
-                    .find(|child| crate::command_flags(child).any(|flag| flag == name))
-            });
-            if let Some(next) = child
-                && matched.is_none_or(|m| m.subcommand_name() == Some(next.get_name()))
-            {
+            let flags = crate::public_flags(level, name).unwrap_or_default();
+            for next in named.into_iter().chain(flags.commands) {
+                if matched.is_some_and(|m| m.subcommand_name() != Some(next.get_name())) {
+                    break;
+                }
                 if next.is_hide_set()
                     || (named.is_some() && !next.get_name_and_visible_aliases().contains(&name))
                 {
@@ -175,12 +189,14 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
                 start = i;
                 input.clear();
                 input.push(word.clone());
-                continue;
             }
-            if let Some(arg) = value_option(level, name) {
-                if !arg.is_require_equals_set() {
+            if let Some((arg, value)) = flags.option {
+                if value.is_none() && !arg.is_require_equals_set() {
                     pending = Some((arg, 0));
                 }
+                continue;
+            }
+            if start == i {
                 continue;
             }
         }
@@ -206,42 +222,42 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
         });
     let mut attached = None;
     if flags
-        && prefix.starts_with("--")
-        && let Some((flag, value)) = prefix.split_once('=')
-        && let Some(arg) = value_option(level, flag)
+        && let Some(parsed) = crate::public_flags(level, &prefix)
+        && let Some((arg, Some(value))) = parsed.option
     {
-        // clap_complete recognizes long aliases only in separate words.
-        attached = Some(flag);
+        if let Some(child) = parsed.commands.last() {
+            level = child;
+            input.truncate(1);
+        }
+        attached = Some(&prefix[..prefix.len() - value.len()]);
         pending = Some((arg, 0));
         flags = false;
-        input.extend([OsString::from(flag), OsString::from(value)]);
+        input.extend([spelling(arg), OsString::from(value)]);
     } else {
-        // Replay only the unfinished option. Otherwise clap_complete consumes
-        // values past a terminator or a bare option that requires '='.
-        if let Some((_, count)) = pending {
-            input.push(words[index - count - 1].clone());
+        // Replay only the unfinished option, without ancestor flags from its cluster.
+        if let Some((arg, count)) = pending {
+            input.push(spelling(arg));
             input.resize(input.len() + count, OsString::new());
         }
         input.push(words[index].clone());
     }
 
-    // After an option's minimum, clap_complete also asks the positional
-    // completer. Clap still gives ordinary words to the option, and even
-    // flags when it accepts hyphenated values.
-    let mut target = level.clone();
-    if let Some((option, count)) = pending {
-        target = target.mut_args(|arg| {
-            if !flags && arg.get_id() == option.get_id() {
-                arg.num_args(count + 1)
-            } else if arg.is_positional() {
-                arg.add(engine::ArgValueCompleter::new(|_: &std::ffi::OsStr| {
-                    Vec::new()
-                }))
-            } else {
-                arg
-            }
-        });
-    }
+    // Value candidates have no argument ID. Suppress them at their source,
+    // including competing positionals while an option still owns the word.
+    let mut target = level.clone().mut_args(|arg| {
+        if arg.is_hide_set() || (pending.is_some() && arg.is_positional()) {
+            arg.add(engine::ArgValueCompleter::new(|_: &std::ffi::OsStr| {
+                Vec::new()
+            }))
+        } else if !flags
+            && let Some((option, count)) = pending
+            && arg.get_id() == option.get_id()
+        {
+            arg.num_args(count + 1)
+        } else {
+            arg
+        }
+    });
     let cursor = input.len() - 1;
     let candidates = match engine::complete(
         &mut target,
@@ -300,10 +316,7 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
                 .map(|name| format!("-{name}"));
             words.extend(longs.chain(shorts).filter(|s| s.starts_with(&prefix)));
         } else if let Some(flag) = attached {
-            words.push(format!(
-                "{flag}={}",
-                candidate.get_value().to_string_lossy()
-            ));
+            words.push(format!("{flag}{}", candidate.get_value().to_string_lossy()));
         } else if !candidate.get_value().to_str().is_some_and(selects_child) {
             words.push(candidate.get_value().to_string_lossy().into_owned());
         }

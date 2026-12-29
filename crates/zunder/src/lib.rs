@@ -328,6 +328,75 @@ pub fn argument_structure(
         .ok()
 }
 
+// A command flag changes the owner of the rest of a short cluster.
+// Keep the original value slice so examples and completion never re-tokenize it.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct PublicFlags<'a, 'v> {
+    pub commands: Vec<&'a Command>,
+    pub option: Option<(&'a Arg, Option<&'v str>)>,
+}
+
+#[doc(hidden)]
+pub fn public_flags<'a, 'v>(mut level: &'a Command, word: &'v str) -> Option<PublicFlags<'a, 'v>> {
+    let mut flags = PublicFlags::default();
+    if let Some(long) = word.strip_prefix("--") {
+        if let Some(child) = level
+            .get_subcommands()
+            .find(|c| command_flags(c).any(|f| f == word))
+        {
+            flags.commands.push(child);
+            return Some(flags);
+        }
+        let (name, value) = long
+            .split_once('=')
+            .map_or((long, None), |(n, v)| (n, Some(v)));
+        let arg = level.get_arguments().find(|a| {
+            !a.is_hide_set()
+                && a.get_long_and_visible_aliases()
+                    .is_some_and(|names| names.contains(&name))
+        })?;
+        if arg.get_action().takes_values() {
+            flags.option = Some((arg, value));
+        } else if value.is_some() {
+            return None;
+        }
+    } else {
+        let mut shorts = word.strip_prefix('-')?.chars();
+        while let Some(short) = shorts.next() {
+            if let Some(child) = level.get_subcommands().find(|c| {
+                !c.is_hide_set()
+                    && (c.get_short_flag() == Some(short)
+                        || c.get_visible_short_flag_aliases()
+                            .any(|alias| alias == short))
+            }) {
+                level = child;
+                flags.commands.push(child);
+                continue;
+            }
+            let arg = level.get_arguments().find(|a| {
+                !a.is_hide_set()
+                    && a.get_short_and_visible_aliases()
+                        .is_some_and(|names| names.contains(&short))
+            })?;
+            if !arg.get_action().takes_values() {
+                continue;
+            }
+            let rest = shorts.as_str();
+            let value = if let Some(value) = rest.strip_prefix('=') {
+                Some(value)
+            } else if arg.is_require_equals_set() && arg.get_num_args().unwrap().min_values() == 0 {
+                continue;
+            } else {
+                (!rest.is_empty()).then_some(rest)
+            };
+            flags.option = Some((arg, value));
+            break;
+        }
+    }
+    Some(flags)
+}
+
 #[doc(hidden)]
 pub fn command_flags(child: &Command) -> impl Iterator<Item = String> + '_ {
     let longs = child

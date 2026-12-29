@@ -227,38 +227,17 @@ fn parse<C: Subcommand>(
                 .peek()
                 .is_some_and(|(arg, _)| starts_positional(cmd, arg, word))
         {
-            if let Some(child) = cmd
-                .get_subcommands()
-                .find(|child| zunder::command_flags(child).any(|flag| flag == *word))
-            {
+            let flags = zunder::public_flags(cmd, word)
+                .ok_or_else(|| format!("unknown or hidden option {word} on {}", cmd.get_name()))?;
+            for child in flags.commands {
                 matched = matched.and_then(|m| m.subcommand_matches(child.get_name()));
                 cmd = child;
                 depth += 1;
                 positions = positional_slots(cmd, matched).peekable();
-                continue;
             }
-            let (flag, value) = word
-                .split_once('=')
-                .map_or((word.as_str(), None), |(f, v)| (f, Some(v)));
-            let arg = cmd
-                .get_arguments()
-                .filter(|a| !a.is_hide_set())
-                .find(|a| {
-                    if let Some(long) = flag.strip_prefix("--") {
-                        a.get_long_and_visible_aliases()
-                            .is_some_and(|names| names.contains(&long))
-                    } else {
-                        a.get_short_and_visible_aliases()
-                            .is_some_and(|names| names.iter().any(|c| flag == format!("-{c}")))
-                    }
-                })
-                .ok_or_else(|| format!("unknown or hidden option {flag} on {}", cmd.get_name()))?;
-            if !arg.get_action().takes_values() {
-                if value.is_some() {
-                    return Err(format!("unexpected value for {flag}"));
-                }
+            let Some((arg, value)) = flags.option else {
                 continue;
-            }
+            };
             let Some(value) = value else {
                 pending = (!arg.is_require_equals_set()).then_some((arg, 0));
                 continue;
