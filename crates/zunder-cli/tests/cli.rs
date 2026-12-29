@@ -293,7 +293,7 @@ fn portable_baseline() {
     assert_eq!(meta["revision"], "6a6c130c647f1767b372e2ba2368ec919b7c0928");
     assert_eq!(
         meta["scaffold"],
-        "6d0e8db4de9d76a81982bc78f894ecee1eee48c9d8ffe21bd9e20247b522cc5d"
+        "ad24bbad38be3e89355cfc69b1f7a7bf1ac0d08827f1f6bb0c874adcec4ba6d4"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
