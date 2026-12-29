@@ -57,9 +57,22 @@ fn human_fields_and_reporter_share_the_palette_only_for_human_output() {
     }
 }
 
+#[derive(clap::Subcommand)]
+#[command(allow_external_subcommands = true)]
+enum Commands {
+    #[command(flatten)]
+    Direct(Tool),
+    #[command(subcommand)]
+    More(Tool),
+    Pass {
+        #[arg(long, allow_hyphen_values = true)]
+        value: String,
+    },
+}
+
 fn capture(palette: Option<Palette>, args: &[&str]) -> (ExitCode, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
-    let mut app = App::new("gis", "1.0", |_: Tool, _| panic!("dispatch")).short_version();
+    let mut app = App::new("gis", "1.0", |_: Commands, _| panic!("dispatch")).short_version();
     if let Some(palette) = palette {
         app = app.palette(palette);
     }
@@ -151,4 +164,68 @@ fn concurrent_products_keep_separate_choices_and_palettes() {
 fn arguments_cannot_inject_styles_into_branded_errors() {
     let (_, _, err) = capture(Some(GIS), &["gis", "--color=always", "--bad\x1b[95m"]);
     assert!(!err.contains("\x1b[95m"), "{err:?}");
+}
+
+#[test]
+fn missing_arguments_use_info_in_the_diagnostic_and_usage() {
+    let path = GIS.style(Role::Info, "<PATH>", truecolor());
+    let error = GIS.style(Role::Error, "error:", truecolor());
+    for args in [
+        &["gis", "read", "--color=always"][..],
+        &["gis", "more", "read", "--color=always"],
+    ] {
+        let (status, out, err) = capture(Some(GIS), args);
+        assert_eq!(status, ExitCode::from(2));
+        assert!(out.is_empty());
+        assert!(err.starts_with(&error), "{err:?}");
+        assert_eq!(err.matches(&path).count(), 2, "{err:?}");
+    }
+}
+
+#[test]
+fn unknown_flags_do_not_hide_explicit_output_options() {
+    for (selector, colored) in [
+        (&["--color", "always"][..], true),
+        (&["--color=never"], false),
+        (&["--json"], false),
+        (&["--color=always", "--json"], false),
+        (&["--color=always", "--format=json"], false),
+    ] {
+        for tail in [
+            [selector, &["--bad"]].concat(),
+            [&["--bad"][..], selector].concat(),
+        ] {
+            let args = [&["gis", "read"][..], &tail].concat();
+            let (status, out, err) = capture(Some(GIS), &args);
+            assert_eq!(status, ExitCode::from(2));
+            assert!(out.is_empty());
+            assert!(err.contains("--bad"));
+            assert_eq!(err.contains('\x1b'), colored, "{args:?} {err:?}");
+        }
+    }
+}
+
+#[test]
+fn option_like_data_after_unknown_flags_does_not_change_color() {
+    for tail in [
+        &["read", "--bad", "--", "--json"][..],
+        &["pass", "--bad", "--value", "--color=never"],
+        &["--bad", "plugin", "--json"],
+    ] {
+        let args = [&["gis", "--color=always"][..], tail].concat();
+        let (status, out, err) = capture(Some(GIS), &args);
+        assert_eq!(status, ExitCode::from(2));
+        assert!(out.is_empty());
+        assert!(
+            err.starts_with(&GIS.style(Role::Error, "error:", truecolor())),
+            "{err:?}"
+        );
+    }
+}
+
+#[test]
+fn later_options_do_not_replace_the_original_parse_error() {
+    let args = ["gis", "more", "--bad", "read", "--color=invalid"];
+    let (_, _, err) = capture(Some(GIS), &args);
+    assert!(err.contains("--bad"), "{err:?}");
 }

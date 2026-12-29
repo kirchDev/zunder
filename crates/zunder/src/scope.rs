@@ -117,15 +117,16 @@ impl<'a> Level<'a> {
             return Word::Stop;
         }
         if let Some((name, attached)) = token.to_long() {
-            let Ok(name) = name else { return Word::Stop };
-            if let Some(arg) = self.long_arg(name) {
-                return Word::Long(arg, attached);
-            }
-            if let Some(child) = self.long_command(name) {
-                return Word::Command(child);
+            if let Ok(name) = name {
+                if let Some(arg) = self.long_arg(name) {
+                    return Word::Long(arg, attached);
+                }
+                if let Some(child) = self.long_command(name) {
+                    return Word::Command(child);
+                }
             }
             if !self.positional().is_some_and(allows_hyphens) {
-                return Word::Stop;
+                return Word::Unknown;
             }
         }
         if let Some(shorts) = token.to_short() {
@@ -196,6 +197,7 @@ enum Word<'a, 'v> {
     Long(&'a Arg, Option<&'v OsStr>),
     Short(ShortFlags<'v>),
     Value,
+    Unknown,
     Stop,
 }
 
@@ -241,6 +243,7 @@ pub(crate) fn options(
         return (Vec::new(), ColorChoice::Auto);
     };
     let mut parents = Vec::new();
+    let mut diagnostic_only = None;
     let mut level = Level::new(root, settings, bin.to_owned());
     'args: while !raw.is_end(&cursor) {
         let token = raw.next(&mut cursor).unwrap();
@@ -249,6 +252,13 @@ pub(crate) fn options(
         let settings = level.settings;
         let pending = level.pending_positional.take();
         let (arg, attached) = match level.word(&token, pending) {
+            Word::Unknown => {
+                // Later flags still control rendering. Copying them into an ancestor
+                // could make clap report a different error before reaching this flag.
+                diagnostic_only.get_or_insert_with(Vec::new);
+                level.args.push(value.to_owned());
+                continue;
+            }
             Word::Stop => {
                 level.args.push(value.to_owned());
                 break;
@@ -283,15 +293,18 @@ pub(crate) fn options(
                         canonical.push("=");
                         canonical.push(value);
                     }
-                    level.globals.push(canonical);
+                    diagnostic_only
+                        .as_mut()
+                        .unwrap_or(&mut level.globals)
+                        .push(canonical);
                 }
                 (arg, attached.is_some())
             }
             Word::Short(mut shorts) => {
                 let mut part = value.to_owned();
                 loop {
-                    let (prefix, boundary) =
-                        cluster(root, level.command, &mut shorts, &mut level.globals);
+                    let globals = diagnostic_only.as_mut().unwrap_or(&mut level.globals);
+                    let (prefix, boundary) = cluster(root, level.command, &mut shorts, globals);
                     let Boundary::Command(child) = boundary else {
                         level.args.push(part);
                         if let Boundary::Value(arg) = boundary {
@@ -340,7 +353,8 @@ pub(crate) fn options(
                 if is_framework(root, arg) {
                     // Keep the copied value attached even if a different level
                     // gives precedence to a command with this name.
-                    let option = level.globals.last_mut().unwrap();
+                    let globals = diagnostic_only.as_mut().unwrap_or(&mut level.globals);
+                    let option = globals.last_mut().unwrap();
                     option.push("=");
                     option.push(value);
                 }
@@ -370,6 +384,7 @@ pub(crate) fn options(
     for option in parents
         .iter()
         .flat_map(|level| &level.globals)
+        .chain(diagnostic_only.iter().flatten())
         .filter_map(|arg| arg.to_str())
     {
         if let Some(value) = option.strip_prefix("--color=") {

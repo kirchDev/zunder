@@ -42,7 +42,8 @@ impl Terminal {
             .placeholder(style(palette.info))
             .error(style(palette.error))
             .invalid(style(palette.error))
-            .valid(style(palette.success))
+            // clap uses valid for required arguments in the diagnostic list.
+            .valid(style(palette.info))
     }
 
     fn env(&self) -> ColorEnv<'_> {
