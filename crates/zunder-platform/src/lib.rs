@@ -1,4 +1,7 @@
-//! Owned subprocesses and single-reader pipe access for Unix and Windows CLI processes.
+//! Process ownership, pipes and installation access for Unix and Windows.
+
+pub mod access;
+pub mod replace;
 
 use std::io;
 use std::time::Instant;

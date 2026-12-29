@@ -330,6 +330,22 @@ fn busy_for_every_competitor() {
 }
 
 #[test]
+fn generated_project_ships_both_platforms() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let platform = path.join(".zunder/framework/zunder-platform/src");
+    for module in [
+        "access.rs",
+        "access/unix.rs",
+        "access/windows.rs",
+        "replace.rs",
+    ] {
+        assert!(platform.join(module).is_file(), "missing {module}");
+    }
+}
+
+#[test]
 fn portable_baseline() {
     let tmp = tempdir().unwrap();
     let path = tmp.path().join("demo");
