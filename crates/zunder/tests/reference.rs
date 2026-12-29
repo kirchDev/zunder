@@ -3,6 +3,18 @@ use zunder::{App, Builtin};
 
 #[derive(Subcommand)]
 enum Tool {
+    Pass {
+        #[arg(allow_hyphen_values = true)]
+        values: Vec<String>,
+        #[command(subcommand)]
+        command: Option<Child>,
+    },
+    Trail {
+        #[arg(trailing_var_arg = true)]
+        values: Vec<String>,
+        #[command(subcommand)]
+        command: Option<Child>,
+    },
     Bulk {
         #[arg(value_terminator = "end")]
         names: Vec<String>,
@@ -122,6 +134,22 @@ fn shell_registration_and_dynamic_candidates() {
                 "--sort",
                 "--top",
             ),
+            (vec!["pass", "--cache", "show"], "--", "", "--child"),
+            (vec!["pass", "--cache", "display"], "--", "", "--child"),
+            (
+                vec!["trail", "one", "--literal", "show"],
+                "--",
+                "",
+                "--child",
+            ),
+            (
+                vec!["trail", "one", "--verbose", "show"],
+                "--",
+                "",
+                "--child",
+            ),
+            (vec!["pass", "show"], "--", "--child", "--cache"),
+            (vec!["trail", "display"], "--", "--child", "--literal"),
             (vec!["bulk", "one"], "sh", "", "show"),
             (vec!["bulk", "one"], "dis", "", "display"),
             (vec!["bulk"], "dis", "display", "show"),

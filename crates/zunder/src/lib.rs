@@ -265,6 +265,32 @@ fn symbolic(command: Command, depth: usize, placeholders: &[(usize, Id, String)]
         .mut_subcommands(|child| symbolic(child, depth + 1, placeholders))
 }
 
+// Let clap assign words before checking a symbolic example or completing a
+// partial line. Only the final App check runs the tool's value parsers.
+#[doc(hidden)]
+pub fn argument_structure(
+    command: &Command,
+    words: &[impl Into<OsString> + Clone],
+) -> Option<ArgMatches> {
+    fn structure(cmd: Command) -> Command {
+        cmd.ignore_errors(true)
+            .mut_args(|arg| {
+                if arg.get_action().takes_values() {
+                    // Keep one raw value per input word for positional counts.
+                    arg.value_delimiter(None)
+                        .value_parser(clap::builder::OsStringValueParser::new())
+                } else {
+                    arg
+                }
+            })
+            .mut_subcommands(structure)
+    }
+
+    structure(command.clone())
+        .try_get_matches_from(words.iter().cloned())
+        .ok()
+}
+
 #[doc(hidden)]
 pub fn command_flags(child: &Command) -> impl Iterator<Item = String> + '_ {
     let longs = child

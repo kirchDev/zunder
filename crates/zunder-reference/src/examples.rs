@@ -1,4 +1,4 @@
-use clap::{Arg, Command, Subcommand, builder::PossibleValue};
+use clap::{Arg, Command, Subcommand, builder::PossibleValue, parser::ValueSource};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use zunder::App;
 
@@ -139,15 +139,70 @@ fn tokenize(text: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
+// Before the first positional value, even a hidden option wins over
+// allow_hyphen_values. An active positional takes precedence instead.
+fn starts_positional(cmd: &Command, arg: &Arg, word: &str) -> bool {
+    if arg.is_allow_negative_numbers_set() && word.parse::<f64>().is_ok() {
+        return true;
+    }
+    if !arg.is_allow_hyphen_values_set() || arg.is_last_set() {
+        return false;
+    }
+    if let Some(long) = word.strip_prefix("--") {
+        let name = long.split('=').next().unwrap();
+        !cmd.get_arguments().any(|a| {
+            a.get_long() == Some(name)
+                || a.get_all_aliases()
+                    .is_some_and(|aliases| aliases.contains(&name))
+        }) && !cmd.get_subcommands().any(|c| {
+            c.get_long_flag() == Some(name)
+                || c.get_all_long_flag_aliases().any(|alias| alias == name)
+        })
+    } else {
+        word[1..].chars().any(|ch| {
+            !cmd.get_arguments().any(|a| {
+                a.get_short() == Some(ch)
+                    || a.get_all_short_aliases()
+                        .is_some_and(|aliases| aliases.contains(&ch))
+            })
+        })
+    }
+}
+
+// A variadic argument can leave the last word for another positional.
+// Use clap's actual allocation, excluding defaults and counting terminators
+// separately because they never appear in the raw matches.
+fn positional_slots<'a>(
+    cmd: &'a Command,
+    matched: Option<&'a clap::ArgMatches>,
+) -> impl Iterator<Item = (&'a Arg, usize)> {
+    let mut args: Vec<_> = cmd.get_positionals().collect();
+    args.sort_by_key(|arg| arg.get_index());
+    args.into_iter().flat_map(move |arg| {
+        let id = arg.get_id().as_str();
+        let count = match matched {
+            Some(m) if m.value_source(id) == Some(ValueSource::CommandLine) => {
+                m.get_raw(id).unwrap().len()
+            }
+            Some(_) => 0,
+            None => arg.get_num_args().unwrap().max_values(),
+        };
+        let slots = count.saturating_add(usize::from(arg.get_value_terminator().is_some()));
+        (0..slots).map(move |slot| (arg, slot))
+    })
+}
+
 fn parse<C: Subcommand>(
     app: &App<C>,
     mut cmd: &Command,
     text: &str,
 ) -> Result<Option<Vec<String>>, String> {
     let words = tokenize(text)?;
+    let parsed = zunder::argument_structure(cmd, &words);
+    let mut matched = parsed.as_ref();
     let mut depth = 0;
     let mut placeholders = Vec::new();
-    let mut positional = 1;
+    let mut positions = positional_slots(cmd, matched).peekable();
     let mut options = true;
     let mut pending: Option<(&Arg, usize)> = None;
     for word in &words[1..] {
@@ -165,14 +220,21 @@ fn parse<C: Subcommand>(
         } else if options && word == "--" {
             options = false;
             continue;
-        } else if options && word.starts_with('-') && word != "-" {
+        } else if options
+            && word.starts_with('-')
+            && word != "-"
+            && !positions
+                .peek()
+                .is_some_and(|(arg, _)| starts_positional(cmd, arg, word))
+        {
             if let Some(child) = cmd
                 .get_subcommands()
                 .find(|child| zunder::command_flags(child).any(|flag| flag == *word))
             {
+                matched = matched.and_then(|m| m.subcommand_matches(child.get_name()));
                 cmd = child;
                 depth += 1;
-                positional = 1;
+                positions = positional_slots(cmd, matched).peekable();
                 continue;
             }
             let (flag, value) = word
@@ -210,33 +272,38 @@ fn parse<C: Subcommand>(
             {
                 return Err(format!("hidden command {word}"));
             }
+            matched = matched.and_then(|m| m.subcommand_matches(child.get_name()));
             cmd = child;
             depth += 1;
-            positional = 1;
+            positions = positional_slots(cmd, matched).peekable();
             continue;
         } else {
-            let arg = cmd
-                .get_positionals()
-                .find(|a| a.get_index() == Some(positional) && !a.is_hide_set())
+            let &(arg, slot) = positions
+                .peek()
+                .filter(|(arg, _)| !arg.is_hide_set())
                 .ok_or_else(|| format!("unexpected command or argument {word}"))?;
-            (arg, 0, word.as_str(), false)
+            (arg, slot, word.as_str(), false)
         };
-        // An attached value finishes its option. A positional only takes
-        // precedence over a command name once it has started.
+        if arg.is_positional() {
+            positions.next();
+            if arg.is_trailing_var_arg_set() {
+                options = false;
+            }
+        }
         if !attached {
             if arg
                 .get_value_terminator()
                 .is_some_and(|term| term.as_str() == value)
             {
-                if arg.is_positional() {
-                    positional += 1;
-                }
                 continue;
             }
-            if slot + 1 < arg.get_num_args().unwrap().max_values() {
+            if slot + 1 < arg.get_num_args().unwrap().max_values()
+                && (!arg.is_positional()
+                    || positions
+                        .peek()
+                        .is_some_and(|(next, _)| next.get_id() == arg.get_id()))
+            {
                 pending = Some((arg, slot + 1));
-            } else if arg.is_positional() {
-                positional += 1;
             }
         }
         if value.contains(['<', '>']) {

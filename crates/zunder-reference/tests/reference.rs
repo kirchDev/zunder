@@ -272,8 +272,46 @@ fn local_edit_after_planning_prevents_every_replacement() {
     assert!(!transaction::pending(root).unwrap());
 }
 
+fn choices() -> clap::builder::PossibleValuesParser {
+    clap::builder::PossibleValuesParser::new([
+        clap::builder::PossibleValue::new("one").alias("old"),
+        clap::builder::PossibleValue::new("two").hide(true),
+    ])
+}
+
 #[derive(Subcommand)]
 enum Arguments {
+    #[command(allow_missing_positional = true)]
+    Pair {
+        first: Option<String>,
+        #[arg(value_parser = choices())]
+        second: String,
+    },
+    Split {
+        #[arg(required = true)]
+        first: Vec<String>,
+        #[arg(value_parser = choices())]
+        second: String,
+    },
+    Last {
+        first: Option<String>,
+        #[arg(last = true, value_parser = choices())]
+        tail: Vec<String>,
+    },
+    Pass {
+        #[arg(long, hide = true)]
+        internal: bool,
+        #[arg(allow_hyphen_values = true)]
+        values: Vec<String>,
+        #[command(subcommand)]
+        command: Option<Child>,
+    },
+    Trail {
+        #[arg(trailing_var_arg = true)]
+        values: Vec<String>,
+        #[command(subcommand)]
+        command: Option<Child>,
+    },
     Bulk {
         #[arg(value_terminator = "end")]
         names: Vec<String>,
@@ -398,9 +436,71 @@ fn active_variadic_positionals_take_command_names_until_terminated() {
         check_example(&format!("demo bulk one {name} --top"), Expect::Literal);
         check_example(&format!("demo bulk one {name} --child"), Expect::Invalid);
         check_example(&format!("demo bulk {name} --child"), Expect::Literal);
+        check_example(&format!("demo bulk end {name} --child"), Expect::Literal);
         check_example(
             &format!("demo bulk one end {name} --child"),
             Expect::Literal,
         );
+    }
+}
+
+#[test]
+fn skipped_positionals_use_the_receiving_arguments_choices() {
+    for path in [
+        "pair",
+        "pair first",
+        "split first",
+        "last --",
+        "last first --",
+    ] {
+        check_example(&format!("demo {path} one"), Expect::Literal);
+        for value in ["old", "two"] {
+            check_example(&format!("demo {path} {value}"), Expect::Hidden);
+        }
+    }
+}
+
+#[test]
+fn skipped_positionals_use_the_receiving_arguments_placeholder() {
+    for (path, name) in [
+        ("pair", "SECOND"),
+        ("split first", "SECOND"),
+        ("last --", "TAIL"),
+    ] {
+        check_example(&format!("demo {path} <{name}>"), Expect::Symbolic);
+        check_example(&format!("demo {path} <FIRST>"), Expect::Invalid);
+    }
+}
+
+#[test]
+fn hyphens_and_child_names_can_be_positional_data() {
+    check_example("demo pass --internal one --internal", Expect::Hidden);
+    check_example("demo pass one --internal", Expect::Literal);
+    check_example("demo pass --verbose show --child", Expect::Literal);
+    check_example("demo pass --cache --verbose show --child", Expect::Literal);
+    check_example("demo last -- one old", Expect::Hidden);
+    check_example("demo last -- <TAIL> one", Expect::Symbolic);
+    for name in ["show", "display"] {
+        for prefix in ["pass --cache", "trail one --literal", "trail one --verbose"] {
+            let line = format!("demo {prefix} {name} --child");
+            let demo = App::new("demo", "1.0", |_: Arguments, _| panic!("dispatch"));
+            let matches = demo
+                .command()
+                .unwrap()
+                .try_get_matches_from(line.split_whitespace())
+                .unwrap();
+            let (_, level) = matches.subcommand().unwrap();
+            assert!(level.subcommand().is_none());
+            assert!(
+                level
+                    .get_many::<String>("values")
+                    .unwrap()
+                    .eq(line.split_whitespace().skip(2))
+            );
+            check_example(&line, Expect::Literal);
+        }
+        for command in ["pass", "trail"] {
+            check_example(&format!("demo {command} {name} --child"), Expect::Literal);
+        }
     }
 }

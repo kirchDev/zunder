@@ -129,68 +129,65 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
 
     // clap_complete only descends through command names. Start it at the
     // selected command so a command flag and its name have identical results.
+    let parsed = crate::argument_structure(command, &words[..index]);
+    let mut matched = parsed.as_ref();
     let mut level = &*command;
     let mut start = 0;
     let mut escaped = false;
-    let mut positional = 1;
     let mut pending: Option<(&Arg, usize)> = None;
     for (i, word) in words.iter_mut().enumerate().take(index).skip(1) {
         let Some(name) = word.to_str() else { continue };
-        let (arg, count) = if let Some((arg, count)) = pending.take()
+        let named = level.find_subcommand(name);
+        if let Some((arg, count)) = pending.take()
             && (!name.starts_with('-')
                 || name == "-"
                 || arg.is_allow_hyphen_values_set()
                 || (arg.is_allow_negative_numbers_set() && name.parse::<f64>().is_ok()))
-            && !(level.is_subcommand_precedence_over_arg_set()
-                && level.find_subcommand(name).is_some())
+            && !(level.is_subcommand_precedence_over_arg_set() && named.is_some())
         {
-            (arg, count)
+            if count + 1 < arg.get_num_args().unwrap().max_values()
+                && arg
+                    .get_value_terminator()
+                    .is_none_or(|v| v.as_str() != name)
+            {
+                pending = Some((arg, count + 1));
+            }
         } else if word == "--" {
             escaped = true;
-            break;
-        } else if let Some(next) = level.find_subcommand(name) {
-            if next.is_hide_set() || !next.get_name_and_visible_aliases().contains(&name) {
-                return Some(Outcome::Success(String::new()));
-            }
-            level = next;
-            start = i;
-            positional = 1;
-            continue;
-        } else if name.starts_with('-') && name != "-" {
-            if let Some(next) = level
-                .get_subcommands()
-                .find(|child| crate::command_flags(child).any(|flag| flag == name))
+        } else if !escaped {
+            let child = named.or_else(|| {
+                level
+                    .get_subcommands()
+                    .find(|child| crate::command_flags(child).any(|flag| flag == name))
+            });
+            if let Some(next) = child
+                && matched.is_none_or(|m| m.subcommand_name() == Some(next.get_name()))
             {
+                if next.is_hide_set()
+                    || (named.is_some() && !next.get_name_and_visible_aliases().contains(&name))
+                {
+                    return Some(Outcome::Success(String::new()));
+                }
+                matched = matched.and_then(|m| m.subcommand_matches(next.get_name()));
                 level = next;
                 start = i;
-                positional = 1;
-            } else {
-                pending = value_option(level, name).map(|arg| (arg, 0));
+                continue;
             }
-            continue;
-        } else if let Some(arg) = level
-            .get_positionals()
-            .find(|arg| arg.get_index() == Some(positional))
-        {
-            (arg, 0)
-        } else {
-            continue;
-        };
-        if count + 1 < arg.get_num_args().unwrap().max_values()
-            && arg
-                .get_value_terminator()
-                .is_none_or(|v| v.as_str() != name)
-        {
-            pending = Some((arg, count + 1));
-        } else if arg.is_positional() {
-            positional += 1;
+            pending = value_option(level, name).map(|arg| (arg, 0));
         }
-        // clap_complete checks command names before pending values.
-        // Keep the value slot but prevent it selecting a child a second time.
-        if level.find_subcommand(name).is_some() {
+        // clap_complete checks command names before values, even after --.
+        if named.is_some() {
             word.clear();
         }
     }
+
+    escaped |= level.get_positionals().any(|arg| {
+        arg.is_trailing_var_arg_set()
+            && matched.is_some_and(|m| {
+                m.value_source(arg.get_id().as_str())
+                    == Some(clap::parser::ValueSource::CommandLine)
+            })
+    });
 
     let candidates = match engine::complete(
         &mut level.clone(),
@@ -205,6 +202,9 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
     let mut words = Vec::new();
     for candidate in candidates.iter().filter(|c| !c.is_hide_set()) {
         let word = candidate.get_value().to_string_lossy();
+        if escaped && candidate.get_id().is_some_and(|id| id.starts_with("arg::")) {
+            continue;
+        }
         if let Some(child) = level.find_subcommand(word.as_ref()) {
             if !escaped {
                 words.extend(
