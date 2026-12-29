@@ -1,0 +1,53 @@
+[package]
+name = "zunder-testing"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT"
+publish = false
+
+[dependencies]
+zunder-reference = { version = "0.1.0", path = "../zunder-reference" }
+clap = "4.6"
+flate2 = "1"
+minisign = "0.11"
+serde_json = "1"
+sha2 = "0.11"
+tar = { version = "0.4", default-features = false }
+tempfile = "3"
+zunder-update = { version = "0.1.0", path = "../zunder-update" }
+
+[target.'cfg(unix)'.dependencies]
+base64 = "0.22"
+rustix = { version = "1", features = ["process", "fs"] }
+
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["stdio"] }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+zunder = { version = "0.1.0", path = "../zunder", features = ["https-hooks"] }
+zunder-diagnostic = { version = "0.1.0", path = "../zunder-diagnostic" }
+zunder-output = { version = "0.1.0", path = "../zunder-output" }
+zunder-term = { version = "0.1.0", path = "../zunder-term" }
+zunder-mcp = { version = "0.1.0", path = "../zunder-mcp" }
+
+[[test]]
+name = "mcp"
+harness = false
+
+[[test]]
+name = "examples"
+harness = false
+
+[[test]]
+name = "offline"
+harness = false
+
+[[test]]
+name = "scheduled"
+harness = false
+
+[[test]]
+name = "redaction"
+harness = false

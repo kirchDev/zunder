@@ -1,0 +1,100 @@
+{
+  "bumpthis-aarch64-apple-darwin.tar.gz": {
+    "path": "bumpthis",
+    "type": "file",
+    "mode": "755",
+    "size": 16492000,
+    "mtime": 0
+  },
+  "bumpthis-aarch64-unknown-linux-musl.tar.gz": {
+    "path": "bumpthis",
+    "type": "file",
+    "mode": "755",
+    "size": 18138024,
+    "mtime": 0
+  },
+  "bumpthis-x86_64-apple-darwin.tar.gz": {
+    "path": "bumpthis",
+    "type": "file",
+    "mode": "755",
+    "size": 17619096,
+    "mtime": 0
+  },
+  "bumpthis-x86_64-pc-windows-msvc.tar.gz": {
+    "path": "bumpthis.exe",
+    "type": "file",
+    "mode": "755",
+    "size": 15878656,
+    "mtime": 0
+  },
+  "bumpthis-x86_64-unknown-linux-musl.tar.gz": {
+    "path": "bumpthis",
+    "type": "file",
+    "mode": "755",
+    "size": 19714552,
+    "mtime": 0
+  },
+  "forgemap-aarch64-apple-darwin.tar.gz": {
+    "path": "forgemap",
+    "type": "file",
+    "mode": "755",
+    "size": 13470656,
+    "mtime": 1798045871
+  },
+  "forgemap-aarch64-unknown-linux-musl.tar.gz": {
+    "path": "forgemap",
+    "type": "file",
+    "mode": "755",
+    "size": 14530512,
+    "mtime": 1798045858
+  },
+  "forgemap-x86_64-apple-darwin.tar.gz": {
+    "path": "forgemap",
+    "type": "file",
+    "mode": "755",
+    "size": 14746736,
+    "mtime": 1798046165
+  },
+  "forgemap-x86_64-pc-windows-msvc.tar.gz": {
+    "path": "forgemap.exe",
+    "type": "file",
+    "mode": "755",
+    "size": 12633088,
+    "mtime": 1798045916
+  },
+  "forgemap-x86_64-unknown-linux-musl.tar.gz": {
+    "path": "forgemap",
+    "type": "file",
+    "mode": "755",
+    "size": 16056592,
+    "mtime": 1798045883
+  },
+  "gitignore-sync-aarch64-apple-darwin.tar.gz": {
+    "path": "gitignore-sync",
+    "type": "file",
+    "mode": "755",
+    "size": 4366560,
+    "mtime": 1797217961
+  },
+  "gitignore-sync-aarch64-unknown-linux-musl.tar.gz": {
+    "path": "gitignore-sync",
+    "type": "file",
+    "mode": "755",
+    "size": 4461360,
+    "mtime": 1797217999
+  },
+  "gitignore-sync-x86_64-apple-darwin.tar.gz": {
+    "path": "gitignore-sync",
+    "type": "file",
+    "mode": "755",
+    "size": 5648448,
+    "mtime": 1797218105
+  },
+  "gitignore-sync-x86_64-unknown-linux-musl.tar.gz": {
+    "path": "gitignore-sync",
+    "type": "file",
+    "mode": "755",
+    "size": 6038888,
+    "mtime": 1797218016
+  }
+}

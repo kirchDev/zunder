@@ -1,0 +1,150 @@
+use crate::{Client, Error, Product, Transport, Version, client::METADATA};
+use flate2::bufread::GzDecoder;
+use minisign_verify::{PublicKey, Signature};
+use sha2::{Digest, Sha256};
+use std::{io::Read, time::Duration};
+
+pub(crate) const MAX_BINARY: usize = 64 * 1024 * 1024;
+const SUMS: &str = "SHA256SUMS";
+
+pub(crate) fn digest(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(64);
+    for b in Sha256::digest(bytes) {
+        write!(hex, "{b:02x}").unwrap();
+    }
+    hex
+}
+
+pub struct Verified {
+    pub(crate) product: Product,
+    pub(crate) version: Version,
+    pub(crate) binary: Vec<u8>,
+}
+impl Verified {
+    pub fn executable(&self) -> &[u8] {
+        &self.binary
+    }
+}
+
+impl<T: Transport> Client<'_, T> {
+    /// Supply the tool's pinned minisign public key, never one from the response.
+    pub fn download(&mut self, version: &Version, key: &str) -> Result<Verified, Error> {
+        let key = PublicKey::from_base64(key).map_err(|_| Error::InvalidIdentity)?;
+        let p = self.product;
+        let tag = format!("{}{version}", p.prefix);
+        let name = format!("{}-{}.tar.gz", p.bin, p.target);
+        let base = format!("https://github.com/{}/releases/download/{tag}", p.repo);
+        let deadline = self.transport.now() + Duration::from_secs(120);
+        let mut signed = |file: &str, limit| {
+            let bytes = self.read(format!("{base}/{file}"), limit, deadline)?;
+            let raw = self.read(format!("{base}/{file}.sig"), METADATA, deadline)?;
+            let sig = std::str::from_utf8(&raw)
+                .ok()
+                .and_then(|s| Signature::decode(s).ok())
+                .ok_or_else(|| Error::Signature(file.into()))?;
+            key.verify(&bytes, &sig, false)
+                .map_err(|_| Error::Signature(file.into()))?;
+            let hash = digest(&bytes);
+            if !comment_matches(sig.trusted_comment(), &p.bin, &tag, file, &hash) {
+                return Err(Error::Signature(file.into()));
+            }
+            Ok((bytes, hash))
+        };
+        let (sums, _) = signed(SUMS, METADATA)?;
+        let (archive, hash) = signed(&name, MAX_BINARY)?;
+        checksum(&sums, &name, &hash)?;
+        let binary = unpack(&archive, &p.executable()).ok_or(Error::Archive)?;
+        Ok(Verified {
+            binary,
+            product: p.clone(),
+            version: version.clone(),
+        })
+    }
+}
+
+impl Product {
+    pub(crate) fn executable(&self) -> String {
+        if self.target.split('-').any(|s| s == "windows") {
+            format!("{}.exe", self.bin)
+        } else {
+            self.bin.clone()
+        }
+    }
+}
+
+fn comment_matches(comment: &str, bin: &str, tag: &str, file: &str, hash: &str) -> bool {
+    comment == format!("{bin} tag={tag} file={file} sha256={hash}")
+}
+
+fn checksum(bytes: &[u8], name: &str, digest: &str) -> Result<(), Error> {
+    let mut found = false;
+    for line in std::str::from_utf8(bytes)
+        .map_err(|_| Error::Checksum)?
+        .lines()
+    {
+        let (hash, file) = line.split_once([' ', '\t']).ok_or(Error::Checksum)?;
+        let file = file.trim_start_matches([' ', '\t']);
+        let file = file.strip_prefix('*').unwrap_or(file);
+        if hash.len() != 64
+            || !hash.bytes().all(|b| b.is_ascii_hexdigit())
+            || file.is_empty()
+            || file.contains(['/', '\\', '*'])
+            || file.contains(char::is_whitespace)
+        {
+            return Err(Error::Checksum);
+        }
+        if file == name {
+            if found || !hash.eq_ignore_ascii_case(digest) {
+                return Err(Error::Checksum);
+            }
+            found = true;
+        }
+    }
+    found.then_some(()).ok_or(Error::Checksum)
+}
+
+// Inspect raw entries so extension records cannot override a checked name.
+// Consume the gzip trailer and reject hidden members after tar's end marker.
+fn unpack(input: &[u8], name: &str) -> Option<Vec<u8>> {
+    let mut tar = tar::Archive::new(GzDecoder::new(input));
+    let mut binary = Vec::new();
+    {
+        let mut entries = tar.entries().ok()?.raw(true);
+        let mut entry = entries.next()?.ok()?;
+        let h = entry.header();
+        if !h.entry_type().is_file()
+            || h.path_bytes().as_ref() != name.as_bytes()
+            || h.mode().ok()? & 0o111 == 0
+            || !(1..=MAX_BINARY as u64).contains(&entry.size())
+        {
+            return None;
+        }
+        entry.read_to_end(&mut binary).ok()?;
+        if binary.len() as u64 != entry.size() {
+            return None;
+        }
+    }
+    let mut gzip = tar.into_inner();
+    let mut tail = Vec::new();
+    (&mut gzip)
+        .take((METADATA + 1) as u64)
+        .read_to_end(&mut tail)
+        .ok()?;
+    // bsdtar can pad the signed gzip stream to the next 20-record block.
+    // Only that exact zero fill is padding. A second stream is never valid.
+    const BLOCK: usize = 20 * 512;
+    let padding = gzip.into_inner();
+    let complete = padding.is_empty()
+        || (input.len().is_multiple_of(BLOCK)
+            && padding.len() < BLOCK
+            && padding.iter().all(|b| *b == 0));
+    (complete
+        && (1024..=METADATA).contains(&tail.len())
+        && (binary.len() + tail.len()).is_multiple_of(512)
+        && tail.iter().all(|b| *b == 0))
+    .then_some(binary)
+}
+
+#[cfg(test)]
+mod conformance;

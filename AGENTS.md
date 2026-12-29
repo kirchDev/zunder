@@ -6,7 +6,7 @@ zunder is the Rust framework kirchDev command-line tools are built on. The Node 
 
 | Command          | Note                                                                                                                       |
 | :--------------- | :------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm check`     | **The gate**, and what CI runs: `oxlint`, `oxfmt --check`, `tsc` and the permission-policy parity check (`check:policy`). |
+| `pnpm check`     | **CI runs** `oxlint`, `oxfmt`, `tsc`, `check:policy`, `check:release`, `check:dependabot` and `check:fixtures` on x86_64 Linux.  |
 | `pnpm check:fix` | Fixes lint and format. `pnpm format` only checks.                                                                          |
 
 ## Meta layer
@@ -21,7 +21,7 @@ zunder is the Rust framework kirchDev command-line tools are built on. The Node 
 
 - **Never paste a workflow body into `.github/workflows/`.** CI, CodeQL and the promotion PR call bodies in `kirchDev/workflows`, `release.yml` calls the one in `kirchDev/bumpthis`, all pinned by commit SHA with the version as a trailing comment.
 - **Leave `package.json` `version` and `CHANGELOG.md` to the managed release PR.** bumpthis (`bumpthis.toml`) opens it on `bumpthis/release/main` after each push to `main`; merging it tags `v{version}` and publishes the GitHub release.
-- **Bump the workflow SHA and its `cli-tag` input together** in `release.yml` — the SHA pins the workflow, `cli-tag` pins the CLI, and both must name the same `bumpthis-v*` release.
+- **Update `scripts/bumpthis.pin` and `release.yml` together.** Verify the upstream release commit, then align the workflow SHA, its trailing comment and `cli-tag` with the reviewed pair (see `docs/2.contributing/2.releases.md`).
 
 ## Branching
 
@@ -36,5 +36,6 @@ zunder is the Rust framework kirchDev command-line tools are built on. The Node 
 
 ## Agent setup
 
-- **Change `.tituskirch-skills.json` through the `configure-tituskirch-skills` skill**; its `syncTemplate` record belongs to `sync-template`. The skills are installed with `pnpm dlx skills add TitusKirch/skills`, never vendored; `pnpm skills:update` refreshes the project-scoped ones.
+- **Use the [TitusKirch skills](https://github.com/TitusKirch/skills) defaults.** Run `update-tituskirch-skills` for configuration changes. The `sync-template` skill tracks the scaffold version and local deviations in `.tituskirch-skills.records.json`.
+- Install the skills with `pnpm dlx skills add TitusKirch/skills`. Run `pnpm skills:update` to refresh project-scoped skills. Keep installed skills out of Git.
 - **`.claude/settings.local.json` holds per-machine overrides** and is gitignored.

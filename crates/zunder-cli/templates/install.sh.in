@@ -1,0 +1,157 @@
+#!/bin/sh
+set -eu
+umask 077
+die() { echo "$*" >&2; exit 1; }
+bin='@bin@'
+repo='@repo@'
+key='@key@'
+prefix='@prefix@'
+current='@version@'
+version=latest
+dir=${HOME:?}/.local/bin
+api=https://api.github.com/repos/$repo
+base=https://github.com/$repo/releases/download
+alias=
+github_action=false
+@defaults@
+while [ $# -gt 0 ]; do
+  case $1 in
+    --dir) dir=${2:?missing directory}; shift ;;
+    --dir=*) dir=${1#*=} ;;
+    --version) version=${2:?missing version}; shift ;;
+    --version=*) version=${1#*=} ;;
+    --no-alias) alias= ;;
+    -h|--help) echo 'install.sh [--version VERSION] [--dir DIRECTORY]'; exit 0 ;;
+    -*) die "unknown option: $1" ;;
+    *) version=$1 ;;
+  esac
+  shift
+done
+fetch() {
+  if [ "$github_action" = true ] && [ "${base%/}" = "https://github.com/$repo/releases/download" ]; then
+    gh release download "$tag" --repo "github.com/$repo" --pattern "$2"
+  else
+    GH_TOKEN= GITHUB_TOKEN= curl -q --globoff --proto '=https' --proto-redir '=https' --max-time 120 -fsSL "$1" -o "$2"
+  fi
+}
+if [ "$version" = latest ]; then
+  if [ "$github_action" = true ] && [ "${api%/}" = "https://api.github.com/repos/$repo" ]; then
+    response=$(gh api --hostname github.com "repos/$repo/releases/latest")
+  else
+    response=$(GH_TOKEN= GITHUB_TOKEN= curl -q --globoff --proto '=https' --proto-redir '=https' --max-time 30 -fsSL "${api%/}/releases/latest")
+  fi
+  version=$(printf '%s' "$response" | perl -MJSON::PP -0777 -ne '
+    my $tag = decode_json($_)->{tag_name} // "";
+    die "invalid latest tag\n" if ref($tag) || $tag =~ /[[:cntrl:]]/;
+    print $tag;
+  ')
+  case $version in "$prefix"*) ;; *) die "wrong latest tag" ;; esac
+fi
+download_tag=
+@normalize@
+tag=$prefix$version
+release=${base%/}/${download_tag:-$tag}
+native_platform() {
+  os=$(uname -s)
+  arch=$(uname -m)
+  if [ "$os:$arch" = Darwin:x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+    arch=arm64
+  fi
+  printf '%s:%s' "$os" "$arch"
+}
+case "@platform@" in
+  Linux:x86_64|Linux:amd64) target=x86_64-unknown-linux-musl ;;
+  Linux:aarch64|Linux:arm64) target=aarch64-unknown-linux-musl ;;
+  Darwin:x86_64) target=x86_64-apple-darwin ;;
+  Darwin:arm64|Darwin:aarch64) target=aarch64-apple-darwin ;;
+  *) die "Unsupported platform" ;;
+esac
+asset=$bin-$target.tar.gz
+profile=minisign
+case "$version" in
+@history@
+  "$current") ;;
+  *) die "unlisted release: $tag" ;;
+esac
+case $profile in
+  minisign) command -v minisign >/dev/null || die "minisign required" ;;
+  attestation) command -v gh >/dev/null || die "gh required" ;;
+  sigstore) command -v cosign >/dev/null && command -v jq >/dev/null || die "cosign and jq required" ;;
+esac
+
+case $dir in '') die 'missing directory' ;; /*) ;; *) dir=$PWD/$dir ;; esac
+mkdir -p "$dir"
+dir=$(CDPATH= cd -P "$dir" && pwd -P)
+case "$dir/" in */node_modules/*|*/Cellar/*|*/.cargo/bin/*|*/.pnpm/*|*/_npx/*) die 'package-managed directory' ;; esac
+perl -MFile::Basename -e '
+  my $dir = shift;
+  for (my $path = $dir;; $path = dirname($path)) {
+    my @s = lstat $path;
+    die "untrusted directory: $path\n" unless -d _ && ($s[4] == 0 || $s[4] == $>)
+      && (!($s[2] & 022) || ($path ne $dir && $s[2] & 01000));
+    last if $path eq "/";
+  }' "$dir"
+work=$(mktemp -d "$dir/.install.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+trap 'exit 1' INT HUP TERM
+cd "$work"
+digest() {
+  if command -v sha256sum >/dev/null; then sha256sum; else shasum -a 256; fi
+}
+for file in SHA256SUMS "$asset"; do
+  fetch "$release/$file" "$file"
+  sum=$(digest < "$file")
+  hash=${sum%% *}
+  if [ "$profile" = minisign ]; then
+    fetch "$release/$file.sig" "$file.sig"
+    comment=$(minisign -V -Q -P "$key" -m "$file" -x "$file.sig")
+    [ "$comment" = "$bin tag=$tag file=$file sha256=$hash" ] || die "wrong signature identity for $file"
+  fi
+done
+expected=$(awk -v file="$asset" '$2 == file || $2 == "*"file {if(NF != 2) exit 1; print tolower($1)}' SHA256SUMS)
+[ "$expected" = "$hash" ] || die "wrong or duplicate checksum for $asset"
+@legacy@
+[ "$(tar -tzf "$asset")" = "$bin" ] || die "invalid archive members"
+case $(tar -tvzf "$asset") in -??x*|-?????x*|-????????x*) ;; *) die "expected one executable" ;; esac
+tar -xOzf "$asset" "$bin" > executable
+test -s executable
+chmod 755 executable
+reported=$(./executable --version)
+[ "$reported" = "@reported@" ] || die "wrong executable version"
+if [ "$profile" = minisign ]; then
+  location=$(printf %s "$dir" | digest)
+  image=$(digest < executable)
+  printf '%s %s %s %s %s %s\n' "$repo" "$bin" "$target" "$tag" "${location%% *}" "${image%% *}" > receipt
+fi
+
+# Hold the updater's nonblocking flock through the last link. Publish the
+# executable last and roll back only links created by this installation.
+perl -MFcntl=:DEFAULT,:flock -e '
+  use strict;
+  my ($dir, $bin, $alias) = @ARGV;
+  my $stem = "$dir/.$bin";
+  sysopen(my $lock, "$stem.lock", O_RDWR|O_CREAT|O_NOFOLLOW, 0600) or die "unsafe lock: $!";
+  flock($lock, LOCK_EX|LOCK_NB) or die "busy: installation locked\n";
+  for ("$stem.updating","$stem.committed","$stem.preparing","$stem.receipt","$dir/$bin") {
+    die "existing installation or recovery data: $_\n" if lstat $_;
+  }
+  my @added;
+  local $SIG{INT} = local $SIG{TERM} = local $SIG{HUP} = "IGNORE";
+  eval {
+    if (-f "receipt") {
+      link "receipt", "$stem.receipt" or die "receipt: $!";
+      push @added, "$stem.receipt";
+    }
+    if (length $alias) {
+      symlink $bin, "$dir/$alias" or die "alias: $!";
+      push @added, "$dir/$alias";
+    }
+    link "executable", "$dir/$bin" or die "executable: $!";
+  };
+  if ($@) {
+    for (@added) { unlink $_ or die "manual repair required at $_"; }
+    die $@;
+  }
+  unlink "executable";
+  unlink "receipt" if -f "receipt";
+' "$dir" "$bin" "$alias"

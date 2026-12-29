@@ -1,0 +1,58 @@
+{
+  "bumpthis-aarch64-apple-darwin.tar.gz": {
+    "size": 5748195,
+    "sha256": "1503e196e33fd6b28f299397d0f2a8e7ddc426ba347b2f028351685d1170f2ce"
+  },
+  "bumpthis-aarch64-unknown-linux-musl.tar.gz": {
+    "size": 6331247,
+    "sha256": "ddf7857896fef65e3654978a92838c422c1ee3601e7e63f7a37318fc0ba472aa"
+  },
+  "bumpthis-x86_64-apple-darwin.tar.gz": {
+    "size": 6130979,
+    "sha256": "f04d78bd0af0532143cae35329142e768141ed15783579fdf6b6fbdb62dbc1ee"
+  },
+  "bumpthis-x86_64-pc-windows-msvc.tar.gz": {
+    "size": 5706396,
+    "sha256": "21364dcb0ee6fc5fc6b469d1948916ff9937d0b5239af4610c7e0a5055ffda7a"
+  },
+  "bumpthis-x86_64-unknown-linux-musl.tar.gz": {
+    "size": 6779088,
+    "sha256": "2c0a46f2d015f0240b78c27d1708829ffd702634cce1b4aca300eb72c2bd79a0"
+  },
+  "forgemap-aarch64-apple-darwin.tar.gz": {
+    "size": 5662720,
+    "sha256": "df57b07c1d72feed47a079e66ac9dfad0d9b5eb16cb36d2ee7d26b2862bee58e"
+  },
+  "forgemap-aarch64-unknown-linux-musl.tar.gz": {
+    "size": 6123563,
+    "sha256": "8a91dc06239c37a8c67276c537e3668b688b6aae8af5a21910464d04c7da9ee1"
+  },
+  "forgemap-x86_64-apple-darwin.tar.gz": {
+    "size": 5990400,
+    "sha256": "acfe419444193589d8e3170977d507bdc9b4d9eb25977100005fb528d62962ee"
+  },
+  "forgemap-x86_64-pc-windows-msvc.tar.gz": {
+    "size": 5444729,
+    "sha256": "eed29ebff954118b05a7c3c83f6ed791669e7777452863005087c6d1302ea298"
+  },
+  "forgemap-x86_64-unknown-linux-musl.tar.gz": {
+    "size": 6421029,
+    "sha256": "401aca0f7b50e9d68b37eef99fd7b7fbf2ebe15e3943e83648ad73f08d6d8552"
+  },
+  "gitignore-sync-aarch64-apple-darwin.tar.gz": {
+    "size": 2143182,
+    "sha256": "0c8a3ba077bc8ca4d9c18fb5638108ca139441b17b9dabf9583d401cf50904f5"
+  },
+  "gitignore-sync-aarch64-unknown-linux-musl.tar.gz": {
+    "size": 2255670,
+    "sha256": "086d48956de8b70029b1776c275ec1176a3cb4aee1ed95713783d37a3534dbf0"
+  },
+  "gitignore-sync-x86_64-apple-darwin.tar.gz": {
+    "size": 2358270,
+    "sha256": "d45274a69d42cb21f41a813405c8a3af0cd586c2325eafe281c7cfbac05b5ad0"
+  },
+  "gitignore-sync-x86_64-unknown-linux-musl.tar.gz": {
+    "size": 2500083,
+    "sha256": "e355045f942b2aa8edbef014432c0fc6bc84b6c165a0d41156e5d4d9a310f531"
+  }
+}

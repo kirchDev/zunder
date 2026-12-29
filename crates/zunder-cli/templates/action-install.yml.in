@@ -1,0 +1,9 @@
+    - id: install
+      shell: bash
+      env:
+        VERSION: ${{ inputs.version }}
+@token@      run: |
+        set -euo pipefail
+@runner@        directory=$(mktemp -d "$RUNNER_TEMP/@bin@.XXXXXXXX")
+        sh "$GITHUB_ACTION_PATH/install.sh" --version "$VERSION" --dir "$directory"
+        echo "bin=$directory/@bin@" >> "$GITHUB_OUTPUT"

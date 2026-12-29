@@ -1,5 +1,7 @@
 # Contributing to zunder
 
+## Code of Conduct
+
 This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md). By participating, you agree to uphold it.
 
 ## Reporting issues
@@ -11,7 +13,31 @@ This project follows the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.
 
 ## Development setup
 
-Requires Node **24+** and pnpm **12**. After cloning, `pnpm install` wires the husky hooks. `pnpm check` is the gate CI runs — keep it green before you push; `pnpm check:fix` fixes lint and format.
+Install Git, Node **24** and **pnpm 12.22.0** for the repository tooling. Use
+Rust **1.100.1** with rustfmt and Clippy as pinned in
+[`rust-toolchain.toml`](rust-toolchain.toml).
+
+```bash
+git clone --branch dev https://github.com/kirchDev/zunder.git
+cd zunder
+pnpm install --frozen-lockfile
+```
+
+The install sets up the Husky hooks.
+
+## Running the suite
+
+Run the checks from the repository root.
+
+| Command                           | What it checks                       |
+| :-------------------------------- | :----------------------------------- |
+| `pnpm check`                      | The repository gate CI runs on Linux |
+| `cargo test --workspace --locked` | Tests across the Rust workspace      |
+
+Run the [development checks](docs/2.contributing/1.development.md#run-the-gate)
+for the part of the repository you change. That page explains the separate
+[CI workflows](docs/2.contributing/1.development.md#which-checks-run-on-a-pull-request)
+and how to reproduce their Rust checks.
 
 ## Branching & PRs
 
@@ -20,11 +46,15 @@ Requires Node **24+** and pnpm **12**. After cloning, `pnpm install` wires the h
 3. One concern per PR.
 4. Changing a default? Update the README, this file or the comment beside it.
 
-Husky lints and formats staged files on commit; if a hook fails, fix it and commit again — **no `--no-verify`** unless explicitly asked.
+## Style & quality gates
+
+Husky runs lint-staged on pre-commit and commitlint on the commit message.
+If a hook fails, fix the issue and commit again. Use `--no-verify` only when
+explicitly asked. Run `pnpm check:fix` to fix lint and formatting issues.
 
 ## Releases
 
-Releases are cut by [bumpthis](https://bumpthis.dev) from `main`: after each push to `main` it refreshes a managed release PR, and merging that PR tags the version and publishes the GitHub release. The details are in [docs/2.contributing/2.releases.md](docs/2.contributing/2.releases.md).
+After a push to `main`, [bumpthis](https://bumpthis.dev) prepares or refreshes the managed release PR. Merging that PR triggers tagging and publication of the [GitHub release](docs/2.contributing/2.releases.md).
 
 ## AI agents
 

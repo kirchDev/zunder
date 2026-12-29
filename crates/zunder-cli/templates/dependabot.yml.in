@@ -1,0 +1,21 @@
+  - package-ecosystem: cargo
+    directory: /
+    target-branch: dev
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 3
+    labels: [dependencies, 'stack: rust']
+    commit-message:
+      prefix: 'fix(deps)'
+    groups:
+      zunder:
+        patterns: ['zunder*']
+      cargo-minor-patch:
+        patterns: ['*']
+        update-types: [minor, patch]
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 0

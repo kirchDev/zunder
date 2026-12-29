@@ -1,0 +1,9 @@
+[package]
+name = "zunder-diagnostic"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+license = "MIT"
+description = "Structured diagnostics for zunder command-line tools"
+repository = "https://github.com/kirchDev/zunder"
+publish = ["crates-io"]

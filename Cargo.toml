@@ -1,0 +1,21 @@
+[workspace]
+members = [
+  "crates/zunder",
+  "crates/zunder-cli",
+  "crates/zunder-config",
+  "crates/zunder-diagnostic",
+  "crates/zunder-mcp",
+  "crates/zunder-output",
+  "crates/zunder-platform",
+  "crates/zunder-process",
+  "crates/zunder-reference",
+  "crates/zunder-registry",
+  "crates/zunder-term",
+  "crates/zunder-testing",
+  "crates/zunder-update",
+  "crates/zunder-version"
+]
+resolver = "3"
+
+[profile.release]
+panic = "abort"
