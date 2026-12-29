@@ -53,7 +53,27 @@ struct Settings {
     server: Option<Server>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sparse: Option<Server>,
+    nested: Option<FlattenedServer>,
 }
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+struct FlattenedServer {
+    threads: u32,
+    #[serde(rename = "dry-run")]
+    dry_run: bool,
+    label: String,
+    ratio: f64,
+    limit: Option<i32>,
+    weight: Weight,
+    hosts: BTreeMap<String, String>,
+    worker: Option<Box<FlattenedServer>>,
+    #[serde(flatten)]
+    common: Common,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct Weight(i16);
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
@@ -75,7 +95,10 @@ impl Config for Settings {
     const XDG_DIR: &'static str = "sample";
     type Trust = bool;
     fn trust(&self, source: Source, file: Option<&Path>, key: &[String]) -> bool {
-        if matches!(key.first().map(String::as_str), Some("server" | "sparse")) {
+        if matches!(
+            key.first().map(String::as_str),
+            Some("server" | "sparse" | "nested")
+        ) {
             return key[1..] == ["threads"] && source == Source::Default && file.is_none();
         }
         source == Source::Default || key == ["hosts"]
@@ -168,6 +191,54 @@ fn optional_section_uses_the_declared_childs_trust_even_when_absent() {
             doc["data"]["config"],
             json!({"keys":[{"key":"server.threads","source":source,"trust":trust}],"omitted":true})
         );
+    }
+}
+
+#[test]
+fn named_child_of_absent_section_with_flattened_sibling() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = release();
+    let app = || {
+        sample(Info::new(&build).config(
+            Loader::<Settings>::new(dir.path()),
+            &[&["nested", "threads"]],
+            |trusted| if *trusted { "trusted" } else { "untrusted" },
+        ))
+    };
+    for (input, source, trust) in [
+        ("", "default", "trusted"),
+        ("[nested]\nzone = 'PRIVATE'", "default", "trusted"),
+        ("[nested]\nthreads = 0", "flag", "untrusted"),
+        ("[nested]\nthreads = 3", "flag", "untrusted"),
+    ] {
+        fs::write(dir.path().join("PRIVATE.toml"), input).unwrap();
+        let args = ["sample", "info", "--config=PRIVATE.toml", "-vv"];
+        let (human, err) = capture(app(), &args, 0);
+        assert!(err.is_empty());
+        assert!(human.contains(&format!("nested.threads: {source} ({trust})\n")));
+        let (out, err) = capture(app(), &[&args[..], &["--json"]].concat(), 0);
+        assert!(err.is_empty());
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            doc["data"]["config"],
+            json!({"keys":[{"key":"nested.threads","source":source,"trust":trust}],"omitted":true})
+        );
+    }
+}
+
+#[test]
+fn typed_leaves_under_flatten_use_their_serialized_names_at_any_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Settings>::new(dir.path());
+    for name in [
+        "threads", "dry-run", "label", "ratio", "limit", "weight", "hosts",
+    ] {
+        let path = ["nested", "worker", name];
+        let loaded = loader.load_with_parents(None, &[&path]).unwrap();
+        let origin = loaded.origin(&path).unwrap();
+        assert_eq!(origin.source, Source::Default);
+        assert!(origin.file.is_none());
+        assert!(!origin.trust);
     }
 }
 
@@ -338,6 +409,10 @@ fn unknown_schema_paths_still_fail() {
     check(&[&["server", "unknown"]]);
     check(&[&["sparse", "unknown"]]);
     check(&[&["hosts", "unknown"]]);
+    check(&[&["nested", "unknown"]]);
+    check(&[&["nested", "dry_run"]]);
+    check(&[&["nested", "threads", "unknown"]]);
+    check(&[&["nested", "worker", "hosts", "unknown"]]);
 }
 
 #[test]

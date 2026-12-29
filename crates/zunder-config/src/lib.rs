@@ -440,6 +440,21 @@ impl<'de> IntoDeserializer<'de, value::Error> for FieldPath<'_> {
     }
 }
 
+// With flatten, Serde requests a typed value for a named field but buffers
+// unknown entries via deserialize_any. Only the former proves a leaf exists.
+macro_rules! typed_leaves {
+    ($($method:ident $(($($arg:ty),+))?),+ $(,)?) => {
+        $(
+            fn $method<V: Visitor<'de>>(
+                self, $($(_: $arg,)+)? visitor: V,
+            ) -> Result<V::Value, Self::Error> {
+                *self.found = self.path.is_empty();
+                self.deserialize_any(visitor)
+            }
+        )+
+    };
+}
+
 impl<'de> Deserializer<'de> for FieldPath<'_> {
     type Error = value::Error;
 
@@ -493,10 +508,17 @@ impl<'de> Deserializer<'de> for FieldPath<'_> {
         Err(serde::de::Error::custom("end of field path"))
     }
 
-    serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-        bytes byte_buf unit unit_struct seq tuple tuple_struct enum identifier ignored_any
+    typed_leaves! {
+        deserialize_bool, deserialize_i8, deserialize_i16, deserialize_i32, deserialize_i64,
+        deserialize_i128, deserialize_u8, deserialize_u16, deserialize_u32, deserialize_u64,
+        deserialize_u128, deserialize_f32, deserialize_f64, deserialize_char, deserialize_str,
+        deserialize_string, deserialize_bytes, deserialize_byte_buf, deserialize_unit,
+        deserialize_unit_struct(&'static str), deserialize_seq, deserialize_tuple(usize),
+        deserialize_tuple_struct(&'static str, usize),
+        deserialize_enum(&'static str, &'static [&'static str]),
     }
+
+    serde::forward_to_deserialize_any! { identifier ignored_any }
 }
 
 fn missing() -> Diagnostic {
