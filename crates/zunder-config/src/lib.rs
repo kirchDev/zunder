@@ -497,6 +497,12 @@ impl<'a> Shape<'a> {
         path: &mut Vec<&'a str>,
         known_depth: usize,
     ) -> Option<bool> {
+        let mut properties = self
+            .nodes
+            .iter()
+            .filter_map(|node| node["properties"].as_object())
+            .flat_map(|props| props.keys())
+            .peekable();
         let known_depth = match field(effective, path).or_else(|| field(raw, path)) {
             Some(Value::Map(_)) => path.len(),
             Some(_) => return Some(false),
@@ -514,6 +520,12 @@ impl<'a> Shape<'a> {
                 if self.nodes.iter().any(|node| Self::is_map(node))
                     && Self::reveals::<C>(raw, effective, path, Value::Map(BTreeMap::new()))?
                 {
+                    // An empty object also resets declared fields beside a
+                    // flattened map. Their defaults alone can reveal the
+                    // section, so only a pure map proves an omission here.
+                    if properties.peek().is_some() {
+                        return None;
+                    }
                     return Some(true);
                 }
                 known_depth
@@ -522,12 +534,7 @@ impl<'a> Shape<'a> {
         // A known omission settles the question even if another branch
         // would need a typed answer. Never treat uncertainty as an empty map.
         let mut result = Some(false);
-        for name in self
-            .nodes
-            .iter()
-            .filter_map(|node| node["properties"].as_object())
-            .flat_map(|props| props.keys())
-        {
+        for name in properties {
             // A recursive schema can describe infinitely many paths.
             // Revisit a property only while the data supports that depth.
             if path[known_depth..]

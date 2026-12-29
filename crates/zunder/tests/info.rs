@@ -418,6 +418,81 @@ fn report_requires_a_typed_answer_when_skipped_siblings_cannot_be_rebuilt() {
     }
 }
 
+#[test]
+fn report_requires_a_typed_answer_for_ambiguous_flattened_defaults() {
+    #[derive(Default, PartialEq, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+    #[serde(default)]
+    struct Server {
+        jobs: u32,
+        hosts: BTreeMap<String, String>,
+        #[serde(flatten)]
+        extra: BTreeMap<String, String>,
+    }
+
+    fn server() -> Server {
+        Server {
+            jobs: 1,
+            ..Server::default()
+        }
+    }
+
+    fn skip_server(value: &Server) -> bool {
+        value == &server()
+    }
+
+    #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+    struct Profile<const TYPED: bool> {
+        #[serde(default = "server", skip_serializing_if = "skip_server")]
+        server: Server,
+    }
+
+    impl<const TYPED: bool> Config for Profile<TYPED> {
+        const FILES: &'static [&'static str] = Settings::FILES;
+        const ENV: &'static str = Settings::ENV;
+        const XDG_DIR: &'static str = Settings::XDG_DIR;
+        type Trust = bool;
+
+        fn trust(&self, source: Source, _: Option<&Path>, _: &[String]) -> bool {
+            source == Source::Default
+        }
+        fn valid(&self) -> bool {
+            true
+        }
+        fn starter() -> Self {
+            Self { server: server() }
+        }
+        fn has_hidden_map_entries(&self) -> Option<bool> {
+            TYPED.then_some(!self.server.hosts.is_empty() || !self.server.extra.is_empty())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let build = release();
+    let keys: &[&[&str]] = &[&["server"], &["server", "jobs"], &["server", "hosts"]];
+    let label = |trusted: &bool| if *trusted { "trusted" } else { "untrusted" };
+    let inferred =
+        || sample(Info::new(&build).config(Loader::<Profile<false>>::new(dir.path()), keys, label));
+    let typed =
+        || sample(Info::new(&build).config(Loader::<Profile<true>>::new(dir.path()), keys, label));
+    let args = ["sample", "info", "-vv"];
+    let json_args = [&args[..], &["--json"]].concat();
+    let alias = [&args[..], &["--format=json"]].concat();
+    let (out, err) = capture(inferred(), &args, 2);
+    assert!(out.is_empty() && err.contains("config.omissions"));
+    let error = capture(inferred(), &json_args, 2);
+    assert_eq!(error, capture(inferred(), &alias, 2));
+    let doc: Value = serde_json::from_str(&error.0).unwrap();
+    assert!(error.1.is_empty() && doc["error"]["code"] == "config.omissions");
+
+    let (out, err) = capture(typed(), &args, 0);
+    assert!(err.is_empty() && !out.contains("omitted"));
+    let json = capture(typed(), &json_args, 0);
+    assert_eq!(json, capture(typed(), &alias, 0));
+    let doc: Value = serde_json::from_str(&json.0).unwrap();
+    assert!(json.1.is_empty());
+    assert_eq!(doc["data"]["config"]["omitted"], false);
+}
+
 fn empty_server(server: &Option<Server>) -> bool {
     server
         .as_ref()

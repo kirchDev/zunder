@@ -58,8 +58,11 @@ and `Some(false)` otherwise. A typed answer avoids all comparisons.
 
 The reporter preserves visible siblings and checks that rebuilding a
 missing section alone leaves the serialized configuration unchanged.
-If a comparison fails to decode or changes unrelated fields, the tool
-must supply a typed answer. Without one, an inconclusive report returns
+A skipped section can combine named fields with a flattened catch-all
+map. If passing an empty object makes the section visible, a named
+field could have changed its default even when the map is empty.
+This case requires a typed answer, as does a comparison that fails to
+decode or changes unrelated fields. Without one, an inconclusive report returns
 `config.omissions` instead of guessing. Ordinary loading and validation
 skip these comparisons.
 

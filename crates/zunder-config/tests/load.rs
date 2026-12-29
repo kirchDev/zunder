@@ -628,3 +628,75 @@ fn report_preserves_a_required_sibling_when_comparing_a_default_map() {
         assert!(source.trust && source.file.is_none());
     }
 }
+
+#[test]
+fn report_distinguishes_declared_fields_from_flattened_entries() {
+    use serde::{Deserialize, Serialize};
+    use std::{collections::BTreeMap, path::Path};
+    use zunder_config::Config;
+
+    #[derive(Deserialize, Serialize, schemars::JsonSchema)]
+    struct Server {
+        #[serde(default)]
+        jobs: u32,
+        #[serde(flatten)]
+        extra: BTreeMap<String, String>,
+    }
+
+    fn server() -> Server {
+        Server {
+            jobs: 1,
+            extra: BTreeMap::new(),
+        }
+    }
+
+    fn skip_server(value: &Server) -> bool {
+        value.jobs == 1 && value.extra.is_empty()
+    }
+
+    #[derive(Deserialize, Serialize, schemars::JsonSchema)]
+    struct Profile {
+        #[serde(default = "server", skip_serializing_if = "skip_server")]
+        server: Server,
+    }
+
+    impl Config for Profile {
+        const FILES: &'static [&'static str] = Sample::FILES;
+        const ENV: &'static str = Sample::ENV;
+        const XDG_DIR: &'static str = Sample::XDG_DIR;
+        type Trust = bool;
+        fn trust(&self, source: Source, _: Option<&Path>, _: &[String]) -> bool {
+            source == Source::Default
+        }
+        fn valid(&self) -> bool {
+            true
+        }
+        fn starter() -> Self {
+            Self { server: server() }
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let loader = Loader::<Profile>::new(dir.path());
+    let keys: &[&[&str]] = &[&["server"], &["server", "jobs"]];
+    let ordinary = loader.load_with_parents(None, keys).unwrap();
+    assert_eq!(ordinary.value.server.jobs, 1);
+    assert!(ordinary.value.server.extra.is_empty());
+    let diagnostic = loader.load_for_report(None, keys).err().unwrap();
+    assert_eq!(diagnostic.code, "config.omissions");
+    assert!(diagnostic.location.is_none());
+
+    let path = dir.path().join("PRIVATE.toml");
+    for (input, omitted) in [
+        ("server.jobs = 1", false),
+        ("server.jobs = 1\nserver.PRIVATE = 'PRIVATE'", true),
+    ] {
+        fs::write(&path, input).unwrap();
+        let (loaded, actual) = loader.load_for_report(Some(&path), keys).unwrap();
+        assert_eq!(actual, omitted);
+        let jobs = loaded.origin(&["server", "jobs"]).unwrap();
+        assert_eq!(jobs.source, Source::Flag);
+        assert!(!jobs.trust);
+    }
+}
