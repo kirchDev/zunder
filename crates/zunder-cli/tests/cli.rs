@@ -39,6 +39,51 @@ fn offline_project() {
             .unwrap()
             .success()
     );
+    fs::write(path.join("README.md"), "Try `example inspect 'two words'`.").unwrap();
+    let built = snapshot(&path);
+    for _ in 0..2 {
+        let output = Command::new(env!("CARGO"))
+            .current_dir(&path)
+            .env("CARGO_TARGET_DIR", tmp.path().join("target"))
+            .args(["test", "--offline", "--locked", "check_reference"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("test check_reference ... ok"));
+        assert_eq!(snapshot(&path), built);
+    }
+    let run_task = || {
+        Command::new(env!("CARGO"))
+            .current_dir(&path)
+            .env("CARGO_TARGET_DIR", tmp.path().join("target"))
+            .args(["run", "--offline", "--locked", "--example", "reference"])
+            .status()
+            .unwrap()
+    };
+    assert!(run_task().success());
+    assert_eq!(snapshot(&path), built);
+    let command = path.join("src/commands.rs");
+    edit(&command, "Inspect a value.", "Describe an input.");
+    let stale = Command::new(env!("CARGO"))
+        .current_dir(&path)
+        .env("CARGO_TARGET_DIR", tmp.path().join("target"))
+        .args(["test", "--offline", "--locked", "check_reference"])
+        .output()
+        .unwrap();
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stdout).contains("stale docs/reference.md"));
+    assert!(run_task().success());
+    assert!(
+        fs::read_to_string(path.join("docs/reference.md"))
+            .unwrap()
+            .contains("Describe an input")
+    );
+    run(&path, &["status"], 0);
     Mcp {
         tools: json!([{"name":"inspect","description":"Inspect a value",
             "inputSchema":{"type":"object","properties":{"value":{"type":"string","minLength":1}},"required":["value"],"additionalProperties":false},
@@ -358,10 +403,10 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "a24431611a6a7750e5e5a9c21bcfbd6645a08834");
+    assert_eq!(meta["revision"], "d3138c4d090f4ceef27e8362e2763cdd94dd75b4");
     assert_eq!(
         meta["scaffold"],
-        "3df283a2daa78d64b64ef52add2d19fed167ae25df6212e44179e77e91478ed1"
+        "21ccfc3c41ef4ef6b6284df46ec6bb3c4c0ef32e8b314b12dce0f4508cac3a78"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
@@ -905,4 +950,378 @@ fn check_usage_errors(bin: &Path) {
         }
     }
     assert!(failures.is_empty(), "wrong diagnostic color: {failures:?}");
+}
+
+fn previous_version(value: &str) -> serde_json::Value {
+    use sha2::{Digest, Sha256};
+    json!(
+        Sha256::digest(value)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    )
+}
+
+#[test]
+fn rust_policy_survives_skipped_releases_and_local_edits() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let cargo = path.join("Cargo.toml");
+    let toolchain = path.join("rust-toolchain.toml");
+    let state = path.join(".zunder/state.json");
+    let wanted = fs::read_to_string(&cargo).unwrap();
+    assert!(wanted.contains("rust-version = \"1.100.1\""));
+    let pin = fs::read_to_string(&toolchain).unwrap();
+    assert!(pin.contains("channel = \"1.100.1\""));
+    let local = format!("{pin}profile = \"minimal\"\ntargets = [\"wasm32-wasip1\"]\n");
+    fs::write(&toolchain, &local).unwrap();
+    run(&path, &["status"], 0);
+    let current = snapshot(&path);
+
+    // Reproduce a clean, previously generated pair with different versions.
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    for (file, id, value) in [
+        (&cargo, "Cargo.toml#package.rust-version", "1.96.0"),
+        (
+            &toolchain,
+            "rust-toolchain.toml#toolchain.channel",
+            "1.98.0",
+        ),
+    ] {
+        edit(file, "1.100.1", value);
+        old["checksums"][id] = previous_version(value);
+    }
+    fs::write(&state, old.to_string()).unwrap();
+    let stale = snapshot(&path);
+    let report = run(&path, &["status"], 1);
+    assert!(
+        report.contains("change Cargo.toml#package.rust-version"),
+        "{report}"
+    );
+    assert!(
+        report.contains("change rust-toolchain.toml#toolchain.channel"),
+        "{report}"
+    );
+    assert_eq!(snapshot(&path), stale);
+
+    edit(&toolchain, "1.98.0", "stable");
+    let edited = snapshot(&path);
+    for command in ["status", "sync"] {
+        assert!(run(&path, &[command], 1).contains("conflict rust-toolchain.toml"));
+        assert_eq!(snapshot(&path), edited);
+    }
+    edit(&toolchain, "stable", "1.98.0");
+    run(&path, &["sync"], 0);
+    assert_eq!(snapshot(&path), current);
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), current);
+}
+
+fn check_binstall_and_minimum_conflicts(path: &Path, manifest: &str) {
+    let cargo = path.join("Cargo.toml");
+    let minimum = path.join(manifest);
+    let clean = snapshot(path);
+    edit(&cargo, "pkg-fmt = \"tgz\"", "pkg-fmt = \"zip\"");
+    edit(&minimum, "1.100.1", "1.96.0");
+    let edited = snapshot(path);
+    for command in ["status", "sync"] {
+        let report = run(path, &[command], 1);
+        assert_eq!(snapshot(path), edited);
+        assert!(report.contains("conflict Cargo.toml#binstall"), "{report}");
+        assert!(
+            report.contains(&format!("conflict {manifest}#package.rust-version")),
+            "{report}"
+        );
+    }
+
+    edit(&cargo, "pkg-fmt = \"zip\"", "pkg-fmt = \"tgz\"");
+    edit(&minimum, "1.96.0", "1.100.1");
+    assert!(run(path, &["sync"], 0).contains("current"));
+    run(path, &["status"], 0);
+    assert_eq!(snapshot(path), clean);
+}
+
+#[test]
+fn binstall_conflict_reports_root_minimum_too() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    check_binstall_and_minimum_conflicts(&path, "Cargo.toml");
+}
+
+#[test]
+fn binstall_conflict_reports_member_minimum_too() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    let member = path.join("crates/extra");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(member.join("src/lib.rs"), "").unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"extra\"\nversion = \"0.1.0\"\nrust-version = \"1.100.1\"\n",
+    )
+    .unwrap();
+    let cargo = path.join("Cargo.toml");
+    let original = fs::read_to_string(&cargo).unwrap();
+    fs::write(
+        &cargo,
+        format!("{original}\n[workspace]\nmembers = [\"crates/*\"]\nexclude = [\".zunder\"]\n"),
+    )
+    .unwrap();
+    run(&path, &["sync"], 0);
+    check_binstall_and_minimum_conflicts(&path, "crates/extra/Cargo.toml");
+}
+
+#[test]
+fn rust_policy_checks_each_workspace_member() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let cargo = path.join("Cargo.toml");
+    let member = path.join("crates/extra");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(member.join("src/lib.rs"), "").unwrap();
+    let extra = member.join("Cargo.toml");
+    fs::write(&extra, "[package]\nname = \"extra\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version.workspace = true\n").unwrap();
+    edit(
+        &cargo,
+        "rust-version = \"1.100.1\"",
+        r#"rust-version.workspace = true
+
+[workspace]
+members = ["crates/*"]
+exclude = [".zunder"]
+
+[workspace.package]
+rust-version = "1.100.1""#,
+    );
+    run(&path, &["sync"], 0);
+    run(&path, &["status"], 0);
+    let clean = snapshot(&path);
+    let state = path.join(".zunder/state.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    old["checksums"]["Cargo.toml#workspace.package.rust-version"] = previous_version("1.95.0");
+    fs::write(&state, old.to_string()).unwrap();
+    edit(&cargo, "1.100.1", "1.95.0");
+    assert!(run(&path, &["sync"], 0).contains("change Cargo.toml#workspace.package.rust-version"));
+    assert_eq!(snapshot(&path), clean);
+
+    edit(
+        &extra,
+        "rust-version.workspace = true",
+        "rust-version = \"1.96.0\"",
+    );
+    let edited = snapshot(&path);
+    for command in ["status", "sync"] {
+        let report = run(&path, &[command], 1);
+        assert!(
+            report.contains("conflict crates/extra/Cargo.toml#package.rust-version"),
+            "{report}"
+        );
+        assert_eq!(snapshot(&path), edited);
+    }
+    edit(
+        &extra,
+        "rust-version = \"1.96.0\"",
+        "rust-version.workspace = true",
+    );
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), clean);
+}
+
+#[test]
+fn rust_policy_adopts_an_absent_floor_but_protects_a_deletion() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let cargo = path.join("Cargo.toml");
+    let state = path.join(".zunder/state.json");
+    fs::remove_file(state).unwrap();
+    edit(&cargo, "rust-version = \"1.100.1\"\n", "");
+    let before = snapshot(&path);
+    run(&path, &["status"], 1);
+    assert_eq!(snapshot(&path), before);
+    run(&path, &["sync"], 0);
+    run(&path, &["status"], 0);
+    let doc: toml::Table = toml::from_str(&fs::read_to_string(&cargo).unwrap()).unwrap();
+    assert_eq!(doc["package"]["rust-version"].as_str(), Some("1.100.1"));
+    edit(&cargo, "rust-version = \"1.100.1\"\n", "");
+    let deleted = snapshot(&path);
+    assert!(run(&path, &["sync"], 1).contains("conflict Cargo.toml#package.rust-version"));
+    assert_eq!(snapshot(&path), deleted);
+}
+
+#[test]
+fn sync_protects_the_site_preset_and_leaves_tool_inputs_alone() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let site = path.join(".zunder/site");
+    let package: serde_json::Value =
+        serde_json::from_slice(&fs::read(site.join("package.json")).unwrap()).unwrap();
+    assert_eq!(package["dependencies"]["@kirchdev/duxt"], "0.28.0");
+    let config = path.join("site.json");
+    fs::write(&config, "owner input").unwrap();
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    fs::write(site.join("package.json"), "local edit").unwrap();
+    assert!(run(&path, &["sync"], 1).contains(".zunder/site/package.json"));
+    assert_eq!(
+        fs::read_to_string(site.join("package.json")).unwrap(),
+        "local edit"
+    );
+    assert_eq!(fs::read_to_string(config).unwrap(), "owner input");
+}
+
+#[test]
+fn offline_status_protects_the_generated_reference_and_skill_prose() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("demo");
+    run(&root, &["new"], 0);
+    let status = run(&root, &["status"], 0);
+    assert!(
+        status.contains("live command freshness not checked"),
+        "{status}"
+    );
+    for file in ["docs/reference.md", "man/demo.1", "skills/demo/SKILL.md"] {
+        let path = root.join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("demo inspect") && text.contains("demo completion"));
+        fs::write(&path, text.replace("inspect", "stale")).unwrap();
+        let before = snapshot(&root);
+        for command in ["status", "sync"] {
+            assert!(run(&root, &[command], 1).contains(file));
+            assert_eq!(before, snapshot(&root));
+        }
+        fs::write(path, text).unwrap();
+    }
+    let skill = root.join("skills/demo/SKILL.md");
+    let text = fs::read_to_string(&skill).unwrap();
+    fs::write(&skill, format!("local note\n{text}after\n")).unwrap();
+    let before = snapshot(&root);
+    run(&root, &["status"], 0);
+    run(&root, &["sync"], 0);
+    assert_eq!(before, snapshot(&root));
+}
+
+#[test]
+fn refresh_and_read_only_checks_follow_a_flag_rename() {
+    use zunder::App;
+    use zunder_reference::{check, refresh};
+    #[derive(clap::Subcommand)]
+    enum Old {
+        Inspect {
+            #[arg(long)]
+            old: bool,
+        },
+    }
+    #[derive(clap::Subcommand)]
+    enum Current {
+        Inspect {
+            #[arg(long)]
+            new: bool,
+        },
+    }
+    let old = || App::new("demo", "1.0", |_: Old, _| panic!("dispatch")).completion();
+    let current = || App::new("demo", "1.0", |_: Current, _| panic!("dispatch")).completion();
+    if std::env::var_os("DEMO_COMPLETE").is_some() {
+        let mut bytes = vec![];
+        let status = current().run_from(
+            ["demo", "--", "demo", "inspect", "--"],
+            &mut bytes,
+            Vec::new(),
+        );
+        assert_eq!(status, std::process::ExitCode::SUCCESS);
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("--new") && !text.contains("--old"));
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("demo");
+    run(&root, &["new"], 0);
+    refresh(&root, &old()).unwrap();
+    let skill = root.join("skills/demo/SKILL.md");
+    let original = fs::read_to_string(&skill).unwrap();
+    let guide = root.join("docs/guide.md");
+    fs::write(&guide, "See `demo inspect --old`.").unwrap();
+    fs::write(&skill, format!("before\n{original}after\n")).unwrap();
+    let before = snapshot(&root);
+    check(&root, &old(), &[]).unwrap();
+    assert!(
+        check(&root, &current(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("docs/reference.md")
+    );
+    assert_eq!(before, snapshot(&root));
+    for broken in [
+        "local prose".into(),
+        original.repeat(2),
+        original.replace("<!-- zunder:end reference -->", ""),
+        original.replace("<!-- zunder:begin reference -->", ""),
+        original.replace("--old", "--edit"),
+    ] {
+        fs::write(&skill, broken).unwrap();
+        let before = snapshot(&root);
+        assert!(
+            refresh(&root, &current())
+                .unwrap_err()
+                .to_string()
+                .contains("skills/demo/SKILL.md")
+        );
+        assert_eq!(before, snapshot(&root));
+    }
+    fs::write(&skill, format!("before\n{original}after\n")).unwrap();
+    refresh(&root, &current()).unwrap();
+    for file in ["docs/reference.md", "man/demo.1", "skills/demo/SKILL.md"] {
+        let text = fs::read_to_string(root.join(file))
+            .unwrap()
+            .replace(r"\-", "-");
+        assert!(text.contains("--new") && !text.contains("--old"), "{file}");
+    }
+    assert!(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "refresh_and_read_only_checks_follow_a_flag_rename"
+            ])
+            .env("DEMO_COMPLETE", "fish")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let text = fs::read_to_string(&skill).unwrap();
+    assert!(text.starts_with("before\n") && text.ends_with("after\n"));
+    assert!(
+        check(&root, &current(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("docs/guide.md:1")
+    );
+    fs::write(&guide, "See `demo inspect --new`.").unwrap();
+    let before = snapshot(&root);
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| assert_eq!(check(&root, &current(), &[]).unwrap().len(), 1));
+        }
+    });
+    refresh(&root, &current()).unwrap();
+    assert_eq!(before, snapshot(&root));
+    run(&root, &["status"], 0);
+    refresh(&root, &old()).unwrap();
+    assert!(fs::read_to_string(&skill).unwrap().contains("--old"));
+}
+
+#[test]
+fn completion_placeholder_uses_the_displayed_name() {
+    #[derive(clap::Subcommand)]
+    enum Tool {
+        Inspect,
+    }
+    let app = zunder::App::new("demo", "1.0", |_: Tool, _| panic!("dispatch")).completion();
+    let check = |text: &str| zunder_reference::validate(&app, &[], "README.md", text);
+    let examples = check("`demo completion <shell>`").unwrap();
+    assert!(!examples[0].matches("demo", &["completion".into(), "bash".into()]));
+    assert!(check("`demo completion <SHELL>`").is_err());
 }

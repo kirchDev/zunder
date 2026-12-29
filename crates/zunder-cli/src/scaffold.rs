@@ -9,6 +9,8 @@ macro_rules! snapshot {
 }
 const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-cli/templates/main.rs.in",
+    "crates/zunder-cli/templates/commands.rs.in",
+    "crates/zunder-cli/templates/reference.rs.in",
     "crates/zunder-cli/templates/Cargo.toml.in",
     ".claude/settings.json",
     ".codex/rules/default.rules",
@@ -20,6 +22,8 @@ const FILES: &[(&str, &str)] = snapshot!(
     ".gitignore",
     "rust-toolchain.toml",
     "LICENSE",
+    "crates/zunder-config/Cargo.toml",
+    "crates/zunder-config/src/lib.rs",
     "crates/zunder-diagnostic/Cargo.toml",
     "crates/zunder-diagnostic/src/lib.rs",
     "crates/zunder-mcp/Cargo.toml",
@@ -59,14 +63,38 @@ const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-version/Cargo.toml",
     "crates/zunder-version/src/lib.rs",
     "crates/zunder/Cargo.toml",
+    "crates/zunder-reference/Cargo.toml",
+    "crates/zunder-reference/src/lib.rs",
+    "crates/zunder-reference/src/examples.rs",
+    "crates/zunder-reference/src/writer.rs",
+    "crates/zunder-reference/src/transaction.rs",
+    "crates/zunder/src/completion.rs",
     "crates/zunder/src/globals.rs",
+    "crates/zunder/src/info.rs",
     "crates/zunder/src/lib.rs",
     "crates/zunder/src/scope.rs",
+);
+
+macro_rules! site {
+    ($($path:literal),+ $(,)?) => {
+        &[$((concat!(".zunder/site/", $path), include_str!(concat!("../templates/site/", $path)))),+]
+    };
+}
+pub const SITE: &[(&str, &str)] = site!(
+    "app/app.config.ts",
+    "duxt.build.ts",
+    "nuxt.config.ts",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    ".gitignore",
 );
 
 pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()> {
     for &(path, content) in FILES {
         let file = match path {
+            "crates/zunder-cli/templates/reference.rs.in" => root.join("examples/reference.rs"),
+            "crates/zunder-cli/templates/commands.rs.in" => root.join("src/commands.rs"),
             "crates/zunder-cli/templates/main.rs.in" => root.join("src/main.rs"),
             "crates/zunder-cli/templates/Cargo.toml.in" => root.join("Cargo.toml"),
             "crates/zunder-cli/templates/package.json.in" => root.join("package.json"),
@@ -101,11 +129,11 @@ pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()>
     Ok(())
 }
 
-pub const REVISION: &str = "a24431611a6a7750e5e5a9c21bcfbd6645a08834";
+pub const REVISION: &str = "d3138c4d090f4ceef27e8362e2763cdd94dd75b4";
 pub fn digest() -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
-    for (name, bytes) in FILES {
+    for (name, bytes) in FILES.iter().chain(SITE) {
         hash.update(name);
         hash.update([0]);
         hash.update(bytes);

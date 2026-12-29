@@ -8,6 +8,8 @@ use std::{
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub struct Product {
+    #[serde(skip)]
+    pub version: String,
     pub bin: String,
     pub repository: String,
     pub tag_prefix: String,
@@ -49,12 +51,18 @@ impl Product {
         // Never echo a parser diagnostic containing the supplied key material.
         let doc: toml::Table =
             toml::from_str(cargo).map_err(|_| Error::other("invalid Cargo.toml"))?;
-        let p: Self = doc
+        let mut p: Self = doc
             .get("package")
             .and_then(|v| v.get("metadata"))
             .and_then(|v| v.get("zunder"))
             .and_then(|v| v.clone().try_into().ok())
             .ok_or_else(|| Error::other("invalid or missing [package.metadata.zunder]"))?;
+        p.version = doc["package"]
+            .get("version")
+            .and_then(|v| v.as_str())
+            .and_then(|v| v.parse::<zunder_update::Version>().ok())
+            .ok_or_else(|| Error::other("missing or invalid release version"))?
+            .to_string();
         validate_new(&p.bin, p.public_key.as_deref())?;
         let npm_ok = match p.npm.strip_prefix('@') {
             Some(pair) => pair
@@ -83,7 +91,7 @@ impl Product {
         Ok(p)
     }
 
-    pub fn validate_target(&self, root: &Path) -> io::Result<()> {
+    pub fn validate_target(&self, root: &Path) -> io::Result<Vec<PathBuf>> {
         #[derive(Deserialize)]
         struct Metadata {
             packages: Vec<Package>,
@@ -91,6 +99,7 @@ impl Product {
         #[derive(Deserialize)]
         struct Package {
             manifest_path: PathBuf,
+            rust_version: Option<String>,
             targets: Vec<Target>,
         }
         #[derive(Deserialize)]
@@ -101,7 +110,7 @@ impl Product {
         }
 
         // Cargo resolves implicit targets and explicit paths together. Inspect only
-        // this manifest, without loading project config or resolving dependencies.
+        // workspace members without loading project config or resolving dependencies.
         let manifest = root.join("Cargo.toml").canonicalize()?;
         let output = Command::new("cargo")
             .current_dir(manifest.ancestors().last().unwrap())
@@ -126,7 +135,15 @@ impl Product {
         }) {
             return Err(Error::other("binary name does not match Cargo target"));
         }
-        Ok(())
+        Ok(metadata
+            .packages
+            .into_iter()
+            .filter(|p| {
+                p.manifest_path != manifest
+                    && p.rust_version.as_deref() != Some(env!("CARGO_PKG_RUST_VERSION"))
+            })
+            .map(|p| p.manifest_path)
+            .collect())
     }
 
     pub fn binstall(&self, key: &str) -> String {
@@ -150,10 +167,57 @@ pubkey = "{key}"
     }
 
     pub fn installer(&self, key: &str) -> String {
+        let mut defaults = "";
+        let mut platform = "$(uname -s):$(uname -m)";
+        let mut normalize = r#"version=${version#"$prefix"}"#;
+        let mut legacy = "";
+        let mut reported = "$bin $version";
+        let history = match (self.repository.as_str(), self.bin.as_str()) {
+            ("kirchDev/gitignore-sync", "gitignore-sync") => {
+                defaults = r#"dir=${GITIGNORE_SYNC_INSTALL_DIR:-$dir}
+version=${GITIGNORE_SYNC_VERSION:-latest}
+api=${GITIGNORE_SYNC_API_URL:-$api}
+base=${GITIGNORE_SYNC_RELEASE_URL:-$base}
+alias=gis
+if [ -n "${_ZUNDER_GIS_PLATFORM:-}" ] && [ -n "${GH_TOKEN:-}" ]; then
+  github_action=true
+  export GH_HOST=github.com
+fi"#;
+                platform = "${_ZUNDER_GIS_PLATFORM:-$(native_platform)}";
+                reported = "$version";
+                legacy = include_str!("../templates/attestation.sh.in");
+                r#"  0.7.0|0.7.1|0.7.2|0.8.0|0.9.0|0.10.0|0.10.1|0.11.0|0.11.1|0.11.2|0.12.0|0.12.1|0.13.0)
+    if ! command -v minisign >/dev/null; then profile=attestation; fi ;;"#
+            }
+            ("kirchDev/forgemap", "forgemap") => {
+                "  0.15.0|0.16.0|0.17.0|0.18.0|0.18.1|0.19.0|0.19.1|0.20.0|0.21.0|0.22.0|0.23.1|0.23.2|0.24.0|0.24.1|0.25.0|0.26.0|0.26.1|0.27.0) ;;"
+            }
+            ("kirchDev/bumpthis", "bumpthis") => {
+                defaults = "base=${BUMPTHIS_ASSET_BASE_URL:-$base}";
+                platform = "${_ZUNDER_BUMPTHIS_PLATFORM:-$(native_platform)}";
+                // Action mirrors use the requested directory. Signatures and receipts use the product tag.
+                normalize = r#"if [ -n "${_ZUNDER_BUMPTHIS_PLATFORM:-}" ]; then download_tag=$version; fi
+case $version in
+  "$prefix"*) version=${version#"$prefix"} ;;
+  bumpthis-*) version=${version#bumpthis-} ;;
+  v*) version=${version#v} ;;
+esac"#;
+                legacy = include_str!("../templates/sigstore.sh.in");
+                "  0.1.0|0.2.0|0.3.0|0.4.0|0.5.0|0.6.0|0.6.1|0.6.2|0.6.3|0.6.4|0.6.5|0.6.6|0.6.7|0.6.8|0.7.0|0.7.1|0.8.0|0.9.0|0.10.0|0.11.0|0.12.0) profile=sigstore ;;"
+            }
+            _ => "",
+        };
         include_str!("../templates/install.sh.in")
             .replace("@bin@", &self.bin)
             .replace("@repo@", &self.repository)
             .replace("@prefix@", &self.tag_prefix)
             .replace("@key@", key)
+            .replace("@version@", &self.version)
+            .replace("@defaults@", defaults)
+            .replace("@platform@", platform)
+            .replace("@normalize@", normalize)
+            .replace("@history@", history)
+            .replace("@legacy@", legacy)
+            .replace("@reported@", reported)
     }
 }

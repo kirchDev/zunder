@@ -31,13 +31,19 @@ impl Outcome {
     }
 }
 
+#[cfg(feature = "completion")]
+mod completion;
 mod globals;
+mod info;
 mod scope;
 pub use globals::Globals;
+pub use info::Info;
+pub use zunder_config as config;
 #[cfg(feature = "process")]
 pub use zunder_process as process;
 #[cfg(feature = "update")]
 pub use zunder_update as update;
+pub use zunder_version::BuildIdentity;
 
 #[derive(Clone, Copy)]
 pub enum Builtin {
@@ -47,11 +53,18 @@ pub enum Builtin {
 }
 
 type Handler<'a, C> = Box<dyn FnOnce(C, &Globals) -> Outcome + 'a>;
-type BuiltinHandler<'a> = Box<dyn FnOnce(&Command, &Globals) -> Outcome + 'a>;
+type CustomHandler<'a> = Box<dyn FnOnce(&Command, &Globals) -> Outcome + 'a>;
+
+enum BuiltinHandler<'a> {
+    Custom(CustomHandler<'a>),
+    OfflineInfo(Info<'a>),
+}
 
 /// A single invocation of a tool with clap-derived subcommands.
 pub struct App<'a, C> {
     command: Command,
+    #[cfg(feature = "completion")]
+    completion: bool,
     terminal: globals::Terminal,
     short_version: bool,
     bare: Option<Box<dyn FnOnce() -> Outcome + 'a>>,
@@ -62,7 +75,7 @@ pub struct App<'a, C> {
 
 impl<'a, C: Subcommand> App<'a, C> {
     pub fn new(
-        name: &'static str,
+        name: impl Into<clap::builder::Str>,
         version: &'static str,
         handler: impl FnOnce(C, &Globals) -> Outcome + 'a,
     ) -> Self {
@@ -72,6 +85,8 @@ impl<'a, C: Subcommand> App<'a, C> {
             terminal: globals::Terminal::default(),
             builtins: Vec::new(),
             formats: Vec::new(),
+            #[cfg(feature = "completion")]
+            completion: false,
             short_version: false,
             bare: None,
         }
@@ -85,7 +100,14 @@ impl<'a, C: Subcommand> App<'a, C> {
 
     /// Allow an extra format on a canonical command path, such as `repo list`.
     pub fn format(mut self, command: &'static str, format: &'static str) -> Self {
-        self.formats.push((command, format));
+        if command != "info"
+            || !self
+                .builtins
+                .iter()
+                .any(|(_, handler)| matches!(handler, BuiltinHandler::OfflineInfo(_)))
+        {
+            self.formats.push((command, format));
+        }
         self
     }
 
@@ -107,7 +129,18 @@ impl<'a, C: Subcommand> App<'a, C> {
             Builtin::SelfUpdate => "self-update",
         };
         self.command = self.command.subcommand(Command::new(name));
-        self.builtins.push((name, Box::new(handler)));
+        self.builtins
+            .push((name, BuiltinHandler::Custom(Box::new(handler))));
+        self
+    }
+
+    /// Register the offline report in place of a custom Builtin::Info handler.
+    pub fn info(mut self, info: Info<'a>) -> Self {
+        // The report renders only human and JSON, regardless of registration order.
+        self.formats.retain(|(command, _)| *command != "info");
+        self.command = self.command.subcommand(info.command());
+        self.builtins
+            .push(("info", BuiltinHandler::OfflineInfo(info)));
         self
     }
 
@@ -115,6 +148,57 @@ impl<'a, C: Subcommand> App<'a, C> {
     pub fn bare(mut self, handler: impl FnOnce() -> Outcome + 'a) -> Self {
         self.bare = Some(Box::new(handler));
         self
+    }
+
+    /// Build the same validated clap tree as dispatch, without running any handler.
+    pub fn command(&self) -> Result<Command, String> {
+        self.compose(true).map(|(command, _)| command)
+    }
+
+    /// Parse an invocation including argv[0], checking command-specific output
+    /// settings without calling a built-in or domain handler.
+    pub fn check_args(&self, args: &[String]) -> Result<(), String> {
+        self.check_example_args(args, &[])
+    }
+
+    // Only the reference checker may treat displayed value names as symbolic.
+    // Dispatch and literal checks always retain the original value parsers.
+    #[doc(hidden)]
+    pub fn check_example_args(
+        &self,
+        args: &[String],
+        placeholders: &[(usize, Id, String)],
+    ) -> Result<(), String> {
+        let (mut command, tool) = self.compose(self.bare.is_none() || args.len() != 1)?;
+        if !placeholders.is_empty() {
+            command = symbolic(command, 0, placeholders);
+        }
+        let (args, _) = scope::options(&command, &tool, args.iter().map(OsString::from).collect());
+        match command.try_get_matches_from(args) {
+            Ok(matches) => Globals::validate(&matches, &self.formats, placeholders)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            Err(e) if !e.use_stderr() => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn compose(&self, required: bool) -> Result<(Command, Command), String> {
+        let mut tool = self.command.clone();
+        if self.short_version {
+            tool = tool.propagate_version(true);
+        }
+        let mut command = globals::install(
+            zunder_output::with_output(tool.clone()),
+            &globals::flags(self.short_version),
+        )
+        .subcommand_required(required);
+        validate(&command, &Inherited::default(), &mut tool)?.check_groups(&mut tool)?;
+        if let Some(palette) = self.terminal.palette {
+            command = command.styles(self.terminal.styles(palette));
+        }
+        command.build();
+        Ok((command, tool))
     }
 
     pub fn run(mut self) -> ExitCode {
@@ -130,30 +214,25 @@ impl<'a, C: Subcommand> App<'a, C> {
     pub fn run_from(
         mut self,
         args: impl IntoIterator<Item = impl Into<OsString>>,
-        stdout: impl Write,
-        stderr: impl Write,
+        mut stdout: impl Write,
+        mut stderr: impl Write,
     ) -> ExitCode {
         self.terminal.detect();
-        let mut tool = self.command;
-        if self.short_version {
-            tool = tool.propagate_version(true);
-        }
-        self.command = globals::install(
-            zunder_output::with_output(tool.clone()),
-            &globals::flags(self.short_version),
-        );
-        if let Err(message) = validate(&self.command, &Inherited::default(), &mut tool)
-            .and_then(|ids| ids.check_groups(&mut tool))
-        {
-            return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
-        }
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-        let bare = self.bare.filter(|_| args.len() == 1);
-        self.command = self.command.subcommand_required(bare.is_none());
-        if let Some(palette) = self.terminal.palette {
-            self.command = self.command.styles(self.terminal.styles(palette));
+        let bare = self.bare.take().filter(|_| args.len() == 1);
+        let tool;
+        (self.command, tool) = match self.compose(bare.is_none()) {
+            Ok(commands) => commands,
+            Err(message) => {
+                return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
+            }
+        };
+        #[cfg(feature = "completion")]
+        if self.completion
+            && let Some(result) = completion::early(&mut self.command, &args)
+        {
+            return result.render(stdout, stderr);
         }
-        self.command.build();
         let (args, color) = scope::options(&self.command, &tool, args);
         // clap’s ANSI view includes raw argument bytes alongside its own styles.
         // Fall back to its plain view if an argument could introduce an escape.
@@ -168,28 +247,44 @@ impl<'a, C: Subcommand> App<'a, C> {
             .try_get_matches_from_mut(args)
             .and_then(|mut matches| {
                 if let Some(handler) = bare {
-                    return Ok(handler());
+                    return Ok(handler().render(&mut stdout, &mut stderr));
                 }
                 let globals = Globals::resolve(&matches, &self.formats, self.terminal)
                     .map_err(|error| error.with_cmd(&self.command))?;
                 let selected = registered_subcommand(&matches).map(|(name, _)| name);
+                #[cfg(feature = "completion")]
+                if self.completion
+                    && let Some(("completion", sub)) = registered_subcommand(&matches)
+                {
+                    return Ok(completion::script(
+                        self.command.get_name(),
+                        sub.get_one::<String>("shell").unwrap(),
+                    )
+                    .render(&mut stdout, &mut stderr));
+                }
                 for (name, handler) in self.builtins {
                     if selected == Some(name) {
-                        return Ok(handler(&self.command, &globals));
+                        return Ok(match handler {
+                            BuiltinHandler::Custom(run) => {
+                                run(&self.command, &globals).render(&mut stdout, &mut stderr)
+                            }
+                            BuiltinHandler::OfflineInfo(info) => {
+                                info.run(&self.command, &matches, &mut stdout, &mut stderr)
+                            }
+                        });
                     }
                 }
                 let command = C::from_arg_matches_mut(&mut matches)?;
-                Ok((self.handler)(command, &globals))
+                Ok((self.handler)(command, &globals).render(&mut stdout, &mut stderr))
             });
-        outcome
-            .unwrap_or_else(|error| {
-                if error.kind() == clap::error::ErrorKind::DisplayVersion {
-                    return Outcome::Success(if self.short_version {
-                        format!("{}\n", self.command.get_version().unwrap())
-                    } else {
-                        error.to_string()
-                    });
-                }
+        outcome.unwrap_or_else(|error| {
+            let outcome = if error.kind() == clap::error::ErrorKind::DisplayVersion {
+                Outcome::Success(if self.short_version {
+                    format!("{}\n", self.command.get_version().unwrap())
+                } else {
+                    error.to_string()
+                })
+            } else {
                 let (colored, outcome): (_, fn(String) -> Outcome) = if error.use_stderr() {
                     (color_stderr, Outcome::Error)
                 } else {
@@ -200,9 +295,156 @@ impl<'a, C: Subcommand> App<'a, C> {
                 } else {
                     error.to_string()
                 })
-            })
-            .render(stdout, stderr)
+            };
+            outcome.render(stdout, stderr)
+        })
     }
+}
+
+// A symbolic value still participates in clap's arity, required-argument and
+// conflict checks. Never relax a sibling's parser or accept a different literal.
+fn symbolic(command: Command, depth: usize, placeholders: &[(usize, Id, String)]) -> Command {
+    command
+        .mut_args(|arg| {
+            let tokens: Vec<_> = placeholders
+                .iter()
+                .filter(|(level, id, _)| {
+                    id == arg.get_id()
+                        && !matches!(id.as_str(), "zunder.format" | "zunder.schema")
+                        && (*level == depth || id == "zunder.color")
+                })
+                .map(|(_, _, token)| token.clone())
+                .collect();
+            if tokens.is_empty() {
+                return arg;
+            }
+            // clap exposes the erased parser through Command. The outer command
+            // still owns arity, delimiters and relationships between arguments.
+            let literal = Command::new("example").arg(
+                Arg::new(arg.get_id().clone())
+                    .ignore_case(arg.is_ignore_case_set())
+                    .value_parser(arg.get_value_parser().clone()),
+            );
+            arg.value_parser(move |value: &str| {
+                if !tokens.iter().any(|token| token == value) {
+                    literal
+                        .clone()
+                        .try_get_matches_from(["example", "--", value])?;
+                }
+                Ok::<_, clap::Error>(value.to_owned())
+            })
+        })
+        .mut_subcommands(|child| symbolic(child, depth + 1, placeholders))
+}
+
+// Let clap assign words before checking a symbolic example or completing a
+// partial line. Only the final App check runs the tool's value parsers.
+#[doc(hidden)]
+pub fn argument_structure(
+    command: &Command,
+    words: &[impl Into<OsString> + Clone],
+) -> Option<ArgMatches> {
+    fn structure(cmd: Command) -> Command {
+        cmd.ignore_errors(true)
+            .mut_args(|arg| {
+                if arg.get_action().takes_values() {
+                    // Keep one raw value per input word for positional counts.
+                    arg.value_delimiter(None)
+                        .value_parser(clap::builder::OsStringValueParser::new())
+                } else {
+                    arg
+                }
+            })
+            .mut_subcommands(structure)
+    }
+
+    structure(command.clone())
+        .try_get_matches_from(words.iter().cloned())
+        .ok()
+}
+
+// A command flag changes the owner of the rest of a short cluster.
+// Keep the original value slice so examples and completion never re-tokenize it.
+#[doc(hidden)]
+#[derive(Default)]
+pub struct PublicFlags<'a, 'v> {
+    pub commands: Vec<&'a Command>,
+    pub option: Option<(&'a Arg, Option<&'v str>)>,
+}
+
+#[doc(hidden)]
+pub fn public_flags<'a, 'v>(mut level: &'a Command, word: &'v str) -> Option<PublicFlags<'a, 'v>> {
+    let mut flags = PublicFlags::default();
+    if let Some(long) = word.strip_prefix("--") {
+        if let Some(child) = level
+            .get_subcommands()
+            .find(|c| command_flags(c).any(|f| f == word))
+        {
+            flags.commands.push(child);
+            return Some(flags);
+        }
+        let (name, value) = long
+            .split_once('=')
+            .map_or((long, None), |(n, v)| (n, Some(v)));
+        let arg = level.get_arguments().find(|a| {
+            !a.is_hide_set()
+                && a.get_long_and_visible_aliases()
+                    .is_some_and(|names| names.contains(&name))
+        })?;
+        if arg.get_action().takes_values() {
+            flags.option = Some((arg, value));
+        } else if value.is_some() {
+            return None;
+        }
+    } else {
+        let mut shorts = word.strip_prefix('-')?.chars();
+        while let Some(short) = shorts.next() {
+            if let Some(child) = level.get_subcommands().find(|c| {
+                !c.is_hide_set()
+                    && (c.get_short_flag() == Some(short)
+                        || c.get_visible_short_flag_aliases()
+                            .any(|alias| alias == short))
+            }) {
+                level = child;
+                flags.commands.push(child);
+                continue;
+            }
+            let arg = level.get_arguments().find(|a| {
+                !a.is_hide_set()
+                    && a.get_short_and_visible_aliases()
+                        .is_some_and(|names| names.contains(&short))
+            })?;
+            if !arg.get_action().takes_values() {
+                continue;
+            }
+            let rest = shorts.as_str();
+            let value = if let Some(value) = rest.strip_prefix('=') {
+                Some(value)
+            } else if arg.is_require_equals_set() && arg.get_num_args().unwrap().min_values() == 0 {
+                continue;
+            } else {
+                (!rest.is_empty()).then_some(rest)
+            };
+            flags.option = Some((arg, value));
+            break;
+        }
+    }
+    Some(flags)
+}
+
+#[doc(hidden)]
+pub fn command_flags(child: &Command) -> impl Iterator<Item = String> + '_ {
+    let longs = child
+        .get_long_flag()
+        .into_iter()
+        .chain(child.get_visible_long_flag_aliases())
+        .map(|name| format!("--{name}"));
+    let shorts = child
+        .get_short_flag()
+        .into_iter()
+        .chain(child.get_visible_short_flag_aliases())
+        .map(|name| format!("-{name}"));
+    longs.chain(shorts).filter(|_| !child.is_hide_set())
 }
 
 // Like clap derive, use the empty argument ID to distinguish external data

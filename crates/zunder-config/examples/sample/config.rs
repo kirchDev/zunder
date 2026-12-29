@@ -1,18 +1,16 @@
 use serde::{Deserialize, Serialize};
 use zunder_config::{Config, Source};
 
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Default, Deserialize, Serialize, PartialEq, Debug)]
+#[derive(schemars::JsonSchema, Default, Deserialize, Serialize, PartialEq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Sample {
     pub server: Server,
 }
 
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[derive(Deserialize, Serialize, PartialEq, Debug)]
+#[derive(schemars::JsonSchema, Deserialize, Serialize, PartialEq, Debug)]
 #[serde(default, deny_unknown_fields)]
 pub struct Server {
-    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 65535)))]
+    #[schemars(range(min = 1, max = 65535))]
     #[serde(deserialize_with = "deserialize_port")]
     pub port: u16,
     pub token: Option<String>,

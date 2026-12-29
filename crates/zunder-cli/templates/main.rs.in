@@ -1,17 +1,12 @@
 #![forbid(unsafe_code)]
 pub mod release;
-use std::{io, process::ExitCode};
 use serde_json::json;
-use zunder::{App, Globals, Outcome};
+use std::{io, process::ExitCode};
+use zunder::{Globals, Outcome};
 use zunder_mcp::{Effect, Kind, Param, Server, Tool};
 
-#[derive(clap::Subcommand)]
-enum Command {
-    /// Inspect a value.
-    Inspect { value: String },
-    /// Serve the inspect command over stdio.
-    Mcp,
-}
+mod commands;
+use commands::Command;
 
 fn handle(cmd: Command, globals: &Globals) -> Outcome {
     match cmd {
@@ -29,7 +24,11 @@ fn handle(cmd: Command, globals: &Globals) -> Outcome {
                     description: "Inspect a value",
                     effect: Effect::Local,
                     command: &["inspect"],
-                    params: &[Param { name: "value", kind: Kind::Positional, required: true }],
+                    params: &[Param {
+                        name: "value",
+                        kind: Kind::Positional,
+                        required: true,
+                    }],
                 }],
             };
             match server.serve(io::stdin().lock(), io::stdout()) {
@@ -41,5 +40,11 @@ fn handle(cmd: Command, globals: &Globals) -> Outcome {
 }
 
 fn main() -> ExitCode {
-    App::new(env!("CARGO_BIN_NAME"), env!("CARGO_PKG_VERSION"), handle).run()
+    commands::app(env!("CARGO_BIN_NAME"), env!("CARGO_PKG_VERSION"), handle).run()
+}
+
+#[test]
+fn check_reference() {
+    let app = commands::app(env!("CARGO_BIN_NAME"), env!("CARGO_PKG_VERSION"), handle);
+    zunder_reference::check(std::path::Path::new("."), &app, &[]).unwrap();
 }

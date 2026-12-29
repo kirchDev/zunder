@@ -7,10 +7,13 @@ type Output = CheckedWriter<io::StdoutLock<'static>>;
 
 mod brand;
 mod destination;
+mod pack;
 mod plan;
 mod product;
 mod scaffold;
-mod transaction;
+use zunder_reference::{transaction, writer};
+#[path = "../templates/commands.rs.in"]
+mod commands;
 
 #[derive(Parser)]
 #[command(version)]
@@ -21,6 +24,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Stage a signed release for local distribution.
+    Pack(pack::Pack),
     /// Create a new tool in an absent destination.
     New {
         path: PathBuf,
@@ -48,23 +53,28 @@ fn execute(op: Operation) -> io::Result<bool> {
 
 fn run(op: Operation, out: &mut Output) -> io::Result<bool> {
     match op {
+        Operation::Pack(pack) => {
+            pack.stage()?;
+            Ok(false)
+        }
         Operation::Status { path } => {
-            let _lock = destination::existing(&path, true)?;
+            let _lock = writer::existing(&path, true)?;
             if transaction::pending(&path)? {
                 out.write_all(b"pending recovery: run sync\n")?;
                 return Ok(true);
             }
-            let drift = plan::Plan::read(&path)?.report(out)?;
+            let drift = plan::Plan::read(&path, false)?.report(out)?;
+            out.write_all(b"reference: live command freshness not checked\n")?;
             Ok(policy(&path, out)? || drift)
         }
         Operation::Sync { path } => {
-            let _lock = destination::existing(&path, false)?;
+            let _lock = writer::existing(&path, false)?;
             if transaction::pending(&path)? {
                 transaction::recover(&path)?;
                 out.write_all(b"restored previous files; run sync again\n")?;
                 return Ok(true);
             }
-            plan::Plan::read(&path)?.apply(&path, out)
+            plan::Plan::read(&path, false)?.apply(&path, out)
         }
         Operation::New { path, public_key } => {
             let name = path
@@ -74,7 +84,7 @@ fn run(op: Operation, out: &mut Output) -> io::Result<bool> {
             product::validate_new(name, public_key.as_deref())?;
             destination::create(&path, name, |path| {
                 scaffold::materialize(path, name, public_key.as_deref())?;
-                if plan::Plan::read(path)?.apply(path, out)? {
+                if plan::Plan::read(path, true)?.apply(path, out)? {
                     return Err(io::Error::other("inconsistent scaffold"));
                 }
                 Ok(())
@@ -111,7 +121,7 @@ fn main() -> ExitCode {
 // Evaluate the bundled checker, never executable code from the inspected project.
 fn policy(path: &std::path::Path, out: &mut Output) -> io::Result<bool> {
     for file in [".claude/settings.json", ".codex/rules/default.rules"] {
-        plan::read(path, file)?.ok_or_else(|| io::Error::other(format!("missing {file}")))?;
+        writer::read(path, file)?.ok_or_else(|| io::Error::other(format!("missing {file}")))?;
     }
     let script = include_str!("../../../scripts/check-policy-parity.ts").replace(
         "join(dirname(fileURLToPath(import.meta.url)), '..')",

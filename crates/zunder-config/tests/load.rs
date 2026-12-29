@@ -74,7 +74,7 @@ fn selects_one_file_in_precedence_order_without_merging() {
 #[test]
 fn stops_at_worktree_marker_unless_tool_declares_compatibility() {
     use zunder_config::Config;
-    #[derive(serde::Serialize, serde::Deserialize)]
+    #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
     struct Compat(Sample);
     impl Config for Compat {
         const FILES: &'static [&'static str] = Sample::FILES;
@@ -286,7 +286,7 @@ fn changing_sources_recomputes_trust_including_defaults() {
 #[test]
 fn invalid_defaults_fail_even_without_a_file() {
     use zunder_config::Config;
-    #[derive(serde::Serialize, serde::Deserialize)]
+    #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
     struct RequiredPort(Sample);
     impl Config for RequiredPort {
         const FILES: &'static [&'static str] = Sample::FILES;
@@ -412,5 +412,291 @@ fn yaml_field_indices_cannot_supply_trusted_defaults() {
             assert!(port.file.is_none());
             assert!(port.trust);
         }
+    }
+}
+
+#[test]
+fn report_distinguishes_empty_maps_absent_sections_and_hidden_entries() {
+    use serde::{Deserialize, Serialize};
+    use std::{collections::BTreeMap, path::Path};
+    use zunder_config::Config;
+
+    type Hosts = BTreeMap<String, String>;
+
+    #[derive(Deserialize, Serialize, schemars::JsonSchema)]
+    struct Local {
+        #[serde(default = "defaults", skip_serializing)]
+        hosts: Hosts,
+    }
+
+    fn defaults() -> Hosts {
+        Hosts::from([("PRIVATE_HOST".into(), "PRIVATE_ADDRESS".into())])
+    }
+
+    #[derive(Default, Deserialize, Serialize, schemars::JsonSchema)]
+    #[serde(default)]
+    struct Settings {
+        #[serde(skip_serializing_if = "Hosts::is_empty")]
+        empty: Hosts,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        optional: Option<Hosts>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        local: Option<Local>,
+    }
+
+    impl Config for Settings {
+        const FILES: &'static [&'static str] = Sample::FILES;
+        const ENV: &'static str = Sample::ENV;
+        const XDG_DIR: &'static str = Sample::XDG_DIR;
+        type Trust = bool;
+
+        fn trust(&self, source: Source, _: Option<&Path>, _: &[String]) -> bool {
+            source == Source::Default
+        }
+        fn valid(&self) -> bool {
+            true
+        }
+        fn has_hidden_map_entries(&self) -> Option<bool> {
+            // Local never serializes hosts, including the empty map.
+            self.local.as_ref().map(|local| !local.hosts.is_empty())
+        }
+        fn starter() -> Self {
+            Self::default()
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let loader = Loader::<Settings>::new(dir.path());
+    let path = dir.path().join("input.toml");
+    let keys: &[&[&str]] = &[&["empty"], &["optional"], &["local"], &["local", "hosts"]];
+    for (input, omitted, source) in [
+        ("", false, Source::Default),
+        ("optional = {}", false, Source::Default),
+        ("[local]", true, Source::Default),
+        ("[local.hosts]", false, Source::Flag),
+        ("[local.hosts]\nname = 'address'", true, Source::Flag),
+        (
+            "[empty]\nname = 'address'\n[local.hosts]",
+            true,
+            Source::Flag,
+        ),
+    ] {
+        fs::write(&path, input).unwrap();
+        let (loaded, hidden) = loader.load_for_report(Some(&path), keys).unwrap();
+        assert_eq!(hidden, omitted, "{input}");
+        let origin = loaded.origin(&["local", "hosts"]).unwrap();
+        assert_eq!(origin.source, source);
+        assert_eq!(origin.trust, source == Source::Default);
+        assert!(loaded.origin(&["local", "hosts", "PRIVATE_HOST"]).is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), input);
+    }
+}
+
+#[test]
+fn skipped_recursive_sections_stop_at_absent_children() {
+    use serde::{Deserialize, Serialize};
+    use std::{collections::BTreeMap, path::Path};
+    use zunder_config::Config;
+
+    type Hosts = BTreeMap<String, String>;
+
+    #[derive(Deserialize, Serialize, schemars::JsonSchema)]
+    struct Group {
+        #[serde(default = "defaults", skip_serializing_if = "Hosts::is_empty")]
+        hosts: Hosts,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        child: Option<Box<Group>>,
+    }
+
+    fn defaults() -> Hosts {
+        Hosts::from([("PRIVATE_HOST".into(), "PRIVATE_ADDRESS".into())])
+    }
+
+    #[derive(Default, Deserialize, Serialize, schemars::JsonSchema)]
+    struct Settings {
+        #[serde(default, skip_serializing_if = "skip_group")]
+        group: Option<Group>,
+    }
+
+    fn skip_group(value: &Option<Group>) -> bool {
+        value
+            .as_ref()
+            .is_none_or(|group| group.hosts == defaults() && group.child.is_none())
+    }
+
+    impl Config for Settings {
+        const FILES: &'static [&'static str] = Sample::FILES;
+        const ENV: &'static str = Sample::ENV;
+        const XDG_DIR: &'static str = Sample::XDG_DIR;
+        type Trust = bool;
+
+        fn trust(&self, source: Source, _: Option<&Path>, _: &[String]) -> bool {
+            source == Source::Default
+        }
+        fn valid(&self) -> bool {
+            true
+        }
+        fn starter() -> Self {
+            Self::default()
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let loader = Loader::<Settings>::new(dir.path());
+    let path = dir.path().join("input.toml");
+    let keys: &[&[&str]] = &[
+        &["group"],
+        &["group", "hosts"],
+        &["group", "child"],
+        &["group", "child", "hosts"],
+    ];
+    for (input, omitted) in [
+        ("", false),
+        ("[group]", true),
+        ("[group.hosts]", false),
+        ("[group.hosts]\n[group.child]", true),
+        ("[group.hosts]\n[group.child.hosts]", false),
+    ] {
+        fs::write(&path, input).unwrap();
+        let (loaded, hidden) = loader.load_for_report(Some(&path), keys).unwrap();
+        assert_eq!(hidden, omitted, "{input}");
+        let child = loaded.origin(&["group", "child", "hosts"]).unwrap();
+        assert_eq!(child.trust, !input.contains("child.hosts"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), input);
+    }
+}
+
+#[test]
+fn report_preserves_a_required_sibling_when_comparing_a_default_map() {
+    use serde::{Deserialize, Serialize};
+    use std::{collections::BTreeMap, path::Path};
+    use zunder_config::Config;
+
+    type Hosts = BTreeMap<String, String>;
+
+    #[derive(Deserialize, Serialize, schemars::JsonSchema)]
+    struct Server {
+        name: String,
+        #[serde(default, skip_serializing_if = "skip_hosts")]
+        hosts: Hosts,
+    }
+
+    fn skip_hosts(hosts: &Hosts) -> bool {
+        !hosts.is_empty()
+    }
+
+    fn server() -> Server {
+        Server {
+            name: "PRIVATE_SERVER".into(),
+            hosts: Hosts::from([("PRIVATE_HOST".into(), "PRIVATE_ADDRESS".into())]),
+        }
+    }
+
+    #[derive(Deserialize, Serialize, schemars::JsonSchema)]
+    struct Profile {
+        #[serde(default = "server")]
+        server: Server,
+    }
+
+    impl Config for Profile {
+        const FILES: &'static [&'static str] = Sample::FILES;
+        const ENV: &'static str = Sample::ENV;
+        const XDG_DIR: &'static str = Sample::XDG_DIR;
+        type Trust = bool;
+        fn trust(&self, source: Source, _: Option<&Path>, _: &[String]) -> bool {
+            source == Source::Default
+        }
+        fn valid(&self) -> bool {
+            true
+        }
+        fn starter() -> Self {
+            Self { server: server() }
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let loader = Loader::<Profile>::new(dir.path());
+    let keys: &[&[&str]] = &[&["server", "name"], &["server", "hosts"]];
+    let (loaded, omitted) = loader.load_for_report(None, keys).unwrap();
+    assert!(omitted);
+    assert_eq!(loaded.value.server.name, "PRIVATE_SERVER");
+    assert_eq!(loaded.value.server.hosts.len(), 1);
+    for key in keys {
+        let source = loaded.origin(key).unwrap();
+        assert_eq!(source.source, Source::Default);
+        assert!(source.trust && source.file.is_none());
+    }
+}
+
+#[test]
+fn report_distinguishes_declared_fields_from_flattened_entries() {
+    use serde::{Deserialize, Serialize};
+    use std::{collections::BTreeMap, path::Path};
+    use zunder_config::Config;
+
+    #[derive(Deserialize, Serialize, schemars::JsonSchema)]
+    struct Server {
+        #[serde(default)]
+        jobs: u32,
+        #[serde(flatten)]
+        extra: BTreeMap<String, String>,
+    }
+
+    fn server() -> Server {
+        Server {
+            jobs: 1,
+            extra: BTreeMap::new(),
+        }
+    }
+
+    fn skip_server(value: &Server) -> bool {
+        value.jobs == 1 && value.extra.is_empty()
+    }
+
+    #[derive(Deserialize, Serialize, schemars::JsonSchema)]
+    struct Profile {
+        #[serde(default = "server", skip_serializing_if = "skip_server")]
+        server: Server,
+    }
+
+    impl Config for Profile {
+        const FILES: &'static [&'static str] = Sample::FILES;
+        const ENV: &'static str = Sample::ENV;
+        const XDG_DIR: &'static str = Sample::XDG_DIR;
+        type Trust = bool;
+        fn trust(&self, source: Source, _: Option<&Path>, _: &[String]) -> bool {
+            source == Source::Default
+        }
+        fn valid(&self) -> bool {
+            true
+        }
+        fn starter() -> Self {
+            Self { server: server() }
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let loader = Loader::<Profile>::new(dir.path());
+    let keys: &[&[&str]] = &[&["server"], &["server", "jobs"]];
+    let ordinary = loader.load_with_parents(None, keys).unwrap();
+    assert_eq!(ordinary.value.server.jobs, 1);
+    assert!(ordinary.value.server.extra.is_empty());
+    let diagnostic = loader.load_for_report(None, keys).err().unwrap();
+    assert_eq!(diagnostic.code, "config.omissions");
+    assert!(diagnostic.location.is_none());
+
+    let path = dir.path().join("PRIVATE.toml");
+    for (input, omitted) in [
+        ("server.jobs = 1", false),
+        ("server.jobs = 1\nserver.PRIVATE = 'PRIVATE'", true),
+    ] {
+        fs::write(&path, input).unwrap();
+        let (loaded, actual) = loader.load_for_report(Some(&path), keys).unwrap();
+        assert_eq!(actual, omitted);
+        let jobs = loaded.origin(&["server", "jobs"]).unwrap();
+        assert_eq!(jobs.source, Source::Flag);
+        assert!(!jobs.trust);
     }
 }

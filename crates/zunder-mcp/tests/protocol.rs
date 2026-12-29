@@ -141,3 +141,56 @@ fn server_metadata_must_leave_room_for_a_bounded_call_result() {
         io::ErrorKind::InvalidInput
     );
 }
+
+mod frame_conformance {
+    use super::*;
+
+    fn ping(id: Value, at_limit: bool) -> Vec<u8> {
+        let mut line = json!({"jsonrpc":"2.0","id":id,"method":"ping"})
+            .to_string()
+            .into_bytes();
+        if at_limit {
+            line.resize((1 << 20) - 1, b' ');
+        }
+        line.push(b'\n');
+        line
+    }
+
+    macro_rules! cases {
+        ($name:ident, $id:literal, $at_limit:literal) => {
+            mod $name {
+                use super::*;
+
+                #[test]
+                fn complete() {
+                    let actual = transcript(&ping(json!($id), $at_limit));
+                    let expected = [json!({"jsonrpc":"2.0","id":$id,"result":{}})];
+                    assert_eq!(actual, expected, "left = actual, right = expected");
+                }
+
+                #[test]
+                fn eof_before_lf() {
+                    let mut line = ping(json!($id), $at_limit);
+                    line.pop();
+                    assert_eq!(transcript(&line), Vec::<Value>::new(), "expected no reply");
+                }
+
+                #[test]
+                fn after_rejected_line() {
+                    let mut input = b"{\n".to_vec();
+                    input.extend(ping(json!($id), $at_limit));
+                    let actual = transcript(&input);
+                    assert_eq!(actual.len(), 2, "expected rejection then ping, got {actual:?}");
+                    assert_eq!(actual[0]["error"]["code"], -32700, "expected parse error");
+                    let expected = json!({"jsonrpc":"2.0","id":$id,"result":{}});
+                    assert_eq!(actual[1], expected, "left = actual, right = expected");
+                }
+            }
+        };
+    }
+
+    cases!(integer, 1, false);
+    cases!(string, "1", false);
+    cases!(integer_at_limit, 3, true);
+    cases!(string_at_limit, "3", true);
+}

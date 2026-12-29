@@ -8,6 +8,8 @@ members = [
   "crates/zunder-output",
   "crates/zunder-platform",
   "crates/zunder-process",
+  "crates/zunder-reference",
+  "crates/zunder-registry",
   "crates/zunder-term",
   "crates/zunder-testing",
   "crates/zunder-update",
