@@ -1,9 +1,8 @@
 use std::{
-    fs::File,
     io::{self, Error},
     path::Path,
 };
-use zunder_reference::writer::{existing, lock};
+
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub fn create(
     root: &Path,
@@ -11,7 +10,9 @@ pub fn create(
     init: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     use rustix::fs::{CWD, OFlags, RenameFlags, renameat_with};
+    use std::fs::File;
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+    use zunder_reference::writer::{existing, lock};
     if root.symlink_metadata().is_ok() {
         let _lock = existing(root, false)?;
         return Err(Error::other("destination already exists"));
