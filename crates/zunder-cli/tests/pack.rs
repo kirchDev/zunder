@@ -2,58 +2,12 @@
 use std::io::Read;
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
 use tempfile::tempdir;
-use zunder_update::{Response, Transport};
-
-const HOST: &str = "x86_64-unknown-linux-musl";
-const CLI: &str = env!("CARGO_BIN_EXE_zunder");
-
-fn pack(root: &Path) -> Command {
-    let mut cmd = Command::new(CLI);
-    cmd.current_dir(root).args([
-        "pack",
-        "demo",
-        "out",
-        "--version",
-        "0.1.0",
-        "--tag",
-        "v0.1.0",
-        "--assets",
-        "assets",
-        "--target",
-        HOST,
-    ]);
-    cmd
-}
+#[path = "fixtures/pack.rs"]
+mod release_fixture;
+use release_fixture::{CLI, HOST, pack, verifier};
 
 fn fixture(root: &Path, bytes: &[u8]) {
-    let mut release =
-        zunder_testing::Release::serve("kirchDev/demo", "demo", HOST, "v", "0.1.0", bytes).unwrap();
-    assert!(
-        Command::new(CLI)
-            .current_dir(root)
-            .args(["new", "demo", "--public-key", release.public_key()])
-            .status()
-            .unwrap()
-            .success()
-    );
-    fs::create_dir(root.join("assets")).unwrap();
-    for file in ["SHA256SUMS".to_string(), format!("demo-{HOST}.tar.gz")] {
-        for name in [file.clone(), format!("{file}.sig")] {
-            let url = format!("https://github.com/kirchDev/demo/releases/download/v0.1.0/{name}");
-            let Response::Ok { mut body, .. } = (&mut release)
-                .get(
-                    &url,
-                    std::time::Instant::now() + std::time::Duration::from_secs(3),
-                )
-                .unwrap()
-            else {
-                panic!()
-            };
-            let mut data = vec![];
-            body.read_to_end(&mut data).unwrap();
-            fs::write(root.join("assets").join(name), data).unwrap();
-        }
-    }
+    release_fixture::project(root, "demo", bytes);
 }
 
 #[test]
@@ -833,40 +787,6 @@ fn rejects_bad_inputs_and_recovers_after_interruption() {
         second.wait().unwrap().success()
     );
     assert!(root.join("out/inventory.json").exists());
-}
-
-fn verifier(root: &Path) {
-    // Use the same verifier crate as standalone updates, behind the external
-    // minisign CLI boundary. No installed keyring or network is consulted.
-    let project = root.join("verifier");
-    fs::create_dir_all(project.join("src")).unwrap();
-    fs::write(
-        project.join("Cargo.toml"),
-        r#"[package]
-name="minisign"
-version="0.0.0"
-edition="2024"
-[dependencies]
-minisign-verify="0.3.2"
-"#,
-    )
-    .unwrap();
-    fs::write(project.join("src/main.rs"),r#"
-fn main(){
-    let args:Vec<_>=std::env::args().collect();
-    let value=|flag:&str| &args[args.iter().position(|a|a==flag).unwrap()+1];
-    let key=minisign_verify::PublicKey::from_base64(value("-P")).unwrap();
-    let bytes=std::fs::read(value("-m")).unwrap();
-    let sig=minisign_verify::Signature::decode(&std::fs::read_to_string(value("-x")).unwrap()).unwrap();
-    key.verify(&bytes,&sig,false).unwrap();
-    println!("{}",sig.trusted_comment());
-}
-"#).unwrap();
-    run(Command::new(env!("CARGO"))
-        .current_dir(&project)
-        .env("CARGO_TARGET_DIR", project.join("target"))
-        .args(["build", "--offline"]));
-    fs::copy(project.join("target/debug/minisign"), root.join("minisign")).unwrap();
 }
 
 fn action_step(root: &Path) -> Command {
