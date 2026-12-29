@@ -136,8 +136,12 @@ fn whole_plan() {
     let cargo = path.join("Cargo.toml");
     let workflow = path.join(".github/workflows/release.yml");
     let original = fs::read_to_string(&workflow).unwrap();
-    assert!(original.contains("3b1af2c628e6a3e866888f04c92463b825495399 # bumpthis-v0.10.0"));
-    assert!(original.contains("cli-tag: bumpthis-v0.10.0"));
+    let (tag, sha) = include_str!("../../../scripts/bumpthis.pin")
+        .trim()
+        .split_once(' ')
+        .unwrap();
+    assert!(original.contains(&format!("@{sha} # {tag}")));
+    assert!(original.contains(&format!("cli-tag: {tag}")));
     let local = "  local:\n    runs-on: ubuntu-latest\n    steps: [{ run: echo local }]\n";
     fs::write(&workflow, format!("{original}{local}")).unwrap();
     let original =

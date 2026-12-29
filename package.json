@@ -30,9 +30,10 @@
     "format": "oxfmt --check .",
     "format:fix": "oxfmt .",
     "typecheck": "tsc --noEmit",
-    "check": "pnpm lint && pnpm format && pnpm typecheck && pnpm check:policy && pnpm check:fixtures",
+    "check": "pnpm lint && pnpm format && pnpm typecheck && pnpm check:policy && pnpm check:release && pnpm check:fixtures",
     "check:fix": "pnpm lint:fix && pnpm format:fix",
     "check:policy": "node scripts/check-policy-parity.ts",
+    "check:release": "node --test scripts/check-release-pin.ts",
     "check:fixtures": "node scripts/check-fixtures.ts",
     "skills:update": "pnpm dlx skills@latest update -p -y",
     "taze": "taze",
@@ -49,7 +50,8 @@
     "oxfmt": "0.79.0",
     "oxlint": "1.94.0",
     "taze": "^21.3.0",
-    "typescript": "^7.0.2"
+    "typescript": "^7.0.2",
+    "yaml": "^2.9.1"
   },
   "engines": {
     "node": ">=24"
