@@ -1,0 +1,14 @@
+#![forbid(unsafe_code)]
+#[path = "../src/commands.rs"]
+mod commands;
+#[path = "../src/release.rs"]
+pub mod release;
+
+fn main() -> std::io::Result<()> {
+    let app = commands::app(
+        release::BIN,
+        env!("CARGO_PKG_VERSION"),
+        |_, _| unreachable!(),
+    );
+    zunder_reference::refresh(std::path::Path::new("."), &app)
+}

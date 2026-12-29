@@ -9,6 +9,8 @@ macro_rules! snapshot {
 }
 const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-cli/templates/main.rs.in",
+    "crates/zunder-cli/templates/commands.rs.in",
+    "crates/zunder-cli/templates/reference.rs.in",
     "crates/zunder-cli/templates/Cargo.toml.in",
     ".claude/settings.json",
     ".codex/rules/default.rules",
@@ -59,6 +61,12 @@ const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-version/Cargo.toml",
     "crates/zunder-version/src/lib.rs",
     "crates/zunder/Cargo.toml",
+    "crates/zunder-reference/Cargo.toml",
+    "crates/zunder-reference/src/lib.rs",
+    "crates/zunder-reference/src/examples.rs",
+    "crates/zunder-reference/src/writer.rs",
+    "crates/zunder-reference/src/transaction.rs",
+    "crates/zunder/src/completion.rs",
     "crates/zunder/src/globals.rs",
     "crates/zunder/src/lib.rs",
     "crates/zunder/src/scope.rs",
@@ -82,6 +90,8 @@ pub const SITE: &[(&str, &str)] = site!(
 pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()> {
     for &(path, content) in FILES {
         let file = match path {
+            "crates/zunder-cli/templates/reference.rs.in" => root.join("examples/reference.rs"),
+            "crates/zunder-cli/templates/commands.rs.in" => root.join("src/commands.rs"),
             "crates/zunder-cli/templates/main.rs.in" => root.join("src/main.rs"),
             "crates/zunder-cli/templates/Cargo.toml.in" => root.join("Cargo.toml"),
             "crates/zunder-cli/templates/package.json.in" => root.join("package.json"),
@@ -116,7 +126,7 @@ pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()>
     Ok(())
 }
 
-pub const REVISION: &str = "999de138b28d05405abd7ac249452b237b5c02a3";
+pub const REVISION: &str = "b8f84553ff6f2e73173bb7f1e4c01ffec7191cdc";
 pub fn digest() -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();

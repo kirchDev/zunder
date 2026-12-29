@@ -1,0 +1,17 @@
+use zunder::{App, Globals, Outcome};
+
+#[derive(clap::Subcommand)]
+pub enum Command {
+    /// Inspect a value.
+    Inspect { value: String },
+    /// Serve the inspect command over stdio.
+    Mcp,
+}
+
+pub fn app(
+    name: impl Into<clap::builder::Str>,
+    version: &'static str,
+    handler: impl FnOnce(Command, &Globals) -> Outcome + 'static,
+) -> App<'static, Command> {
+    App::new(name, version, handler).completion()
+}

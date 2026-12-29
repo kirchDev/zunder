@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+zunder-reference = { version = "0.0.0", path = "../zunder-reference" }
 clap = "4.6"
 flate2 = "1"
 minisign = "0.11"
@@ -33,6 +34,10 @@ zunder-mcp = { version = "0.0.0", path = "../zunder-mcp" }
 
 [[test]]
 name = "mcp"
+harness = false
+
+[[test]]
+name = "examples"
 harness = false
 
 [[test]]
