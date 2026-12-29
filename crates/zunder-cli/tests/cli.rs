@@ -358,10 +358,10 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "a24431611a6a7750e5e5a9c21bcfbd6645a08834");
+    assert_eq!(meta["revision"], "41275d4019839afda8c0e7d74af364b5e417729e");
     assert_eq!(
         meta["scaffold"],
-        "3df283a2daa78d64b64ef52add2d19fed167ae25df6212e44179e77e91478ed1"
+        "42d76682ce8c7c9844d03ec5cde26d1280fdfb1a44582372c42d983086e921c1"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
@@ -905,4 +905,205 @@ fn check_usage_errors(bin: &Path) {
         }
     }
     assert!(failures.is_empty(), "wrong diagnostic color: {failures:?}");
+}
+
+fn previous_version(value: &str) -> serde_json::Value {
+    use sha2::{Digest, Sha256};
+    json!(
+        Sha256::digest(value)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    )
+}
+
+#[test]
+fn rust_policy_survives_skipped_releases_and_local_edits() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let cargo = path.join("Cargo.toml");
+    let toolchain = path.join("rust-toolchain.toml");
+    let state = path.join(".zunder/state.json");
+    let wanted = fs::read_to_string(&cargo).unwrap();
+    assert!(wanted.contains("rust-version = \"1.100.1\""));
+    let pin = fs::read_to_string(&toolchain).unwrap();
+    assert!(pin.contains("channel = \"1.100.1\""));
+    let local = format!("{pin}profile = \"minimal\"\ntargets = [\"wasm32-wasip1\"]\n");
+    fs::write(&toolchain, &local).unwrap();
+    run(&path, &["status"], 0);
+    let current = snapshot(&path);
+
+    // Reproduce a clean, previously generated pair with different versions.
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    for (file, id, value) in [
+        (&cargo, "Cargo.toml#package.rust-version", "1.96.0"),
+        (
+            &toolchain,
+            "rust-toolchain.toml#toolchain.channel",
+            "1.98.0",
+        ),
+    ] {
+        edit(file, "1.100.1", value);
+        old["checksums"][id] = previous_version(value);
+    }
+    fs::write(&state, old.to_string()).unwrap();
+    let stale = snapshot(&path);
+    let report = run(&path, &["status"], 1);
+    assert!(
+        report.contains("change Cargo.toml#package.rust-version"),
+        "{report}"
+    );
+    assert!(
+        report.contains("change rust-toolchain.toml#toolchain.channel"),
+        "{report}"
+    );
+    assert_eq!(snapshot(&path), stale);
+
+    edit(&toolchain, "1.98.0", "stable");
+    let edited = snapshot(&path);
+    for command in ["status", "sync"] {
+        assert!(run(&path, &[command], 1).contains("conflict rust-toolchain.toml"));
+        assert_eq!(snapshot(&path), edited);
+    }
+    edit(&toolchain, "stable", "1.98.0");
+    run(&path, &["sync"], 0);
+    assert_eq!(snapshot(&path), current);
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), current);
+}
+
+fn check_binstall_and_minimum_conflicts(path: &Path, manifest: &str) {
+    let cargo = path.join("Cargo.toml");
+    let minimum = path.join(manifest);
+    let clean = snapshot(path);
+    edit(&cargo, "pkg-fmt = \"tgz\"", "pkg-fmt = \"zip\"");
+    edit(&minimum, "1.100.1", "1.96.0");
+    let edited = snapshot(path);
+    for command in ["status", "sync"] {
+        let report = run(path, &[command], 1);
+        assert_eq!(snapshot(path), edited);
+        assert!(report.contains("conflict Cargo.toml#binstall"), "{report}");
+        assert!(
+            report.contains(&format!("conflict {manifest}#package.rust-version")),
+            "{report}"
+        );
+    }
+
+    edit(&cargo, "pkg-fmt = \"zip\"", "pkg-fmt = \"tgz\"");
+    edit(&minimum, "1.96.0", "1.100.1");
+    assert!(run(path, &["sync"], 0).contains("current"));
+    run(path, &["status"], 0);
+    assert_eq!(snapshot(path), clean);
+}
+
+#[test]
+fn binstall_conflict_reports_root_minimum_too() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    check_binstall_and_minimum_conflicts(&path, "Cargo.toml");
+}
+
+#[test]
+fn binstall_conflict_reports_member_minimum_too() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    let member = path.join("crates/extra");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(member.join("src/lib.rs"), "").unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"extra\"\nversion = \"0.1.0\"\nrust-version = \"1.100.1\"\n",
+    )
+    .unwrap();
+    let cargo = path.join("Cargo.toml");
+    let original = fs::read_to_string(&cargo).unwrap();
+    fs::write(
+        &cargo,
+        format!("{original}\n[workspace]\nmembers = [\"crates/*\"]\nexclude = [\".zunder\"]\n"),
+    )
+    .unwrap();
+    run(&path, &["sync"], 0);
+    check_binstall_and_minimum_conflicts(&path, "crates/extra/Cargo.toml");
+}
+
+#[test]
+fn rust_policy_checks_each_workspace_member() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let cargo = path.join("Cargo.toml");
+    let member = path.join("crates/extra");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(member.join("src/lib.rs"), "").unwrap();
+    let extra = member.join("Cargo.toml");
+    fs::write(&extra, "[package]\nname = \"extra\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version.workspace = true\n").unwrap();
+    edit(
+        &cargo,
+        "rust-version = \"1.100.1\"",
+        r#"rust-version.workspace = true
+
+[workspace]
+members = ["crates/*"]
+exclude = [".zunder"]
+
+[workspace.package]
+rust-version = "1.100.1""#,
+    );
+    run(&path, &["sync"], 0);
+    run(&path, &["status"], 0);
+    let clean = snapshot(&path);
+    let state = path.join(".zunder/state.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    old["checksums"]["Cargo.toml#workspace.package.rust-version"] = previous_version("1.95.0");
+    fs::write(&state, old.to_string()).unwrap();
+    edit(&cargo, "1.100.1", "1.95.0");
+    assert!(run(&path, &["sync"], 0).contains("change Cargo.toml#workspace.package.rust-version"));
+    assert_eq!(snapshot(&path), clean);
+
+    edit(
+        &extra,
+        "rust-version.workspace = true",
+        "rust-version = \"1.96.0\"",
+    );
+    let edited = snapshot(&path);
+    for command in ["status", "sync"] {
+        let report = run(&path, &[command], 1);
+        assert!(
+            report.contains("conflict crates/extra/Cargo.toml#package.rust-version"),
+            "{report}"
+        );
+        assert_eq!(snapshot(&path), edited);
+    }
+    edit(
+        &extra,
+        "rust-version = \"1.96.0\"",
+        "rust-version.workspace = true",
+    );
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), clean);
+}
+
+#[test]
+fn rust_policy_adopts_an_absent_floor_but_protects_a_deletion() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let cargo = path.join("Cargo.toml");
+    let state = path.join(".zunder/state.json");
+    fs::remove_file(state).unwrap();
+    edit(&cargo, "rust-version = \"1.100.1\"\n", "");
+    let before = snapshot(&path);
+    run(&path, &["status"], 1);
+    assert_eq!(snapshot(&path), before);
+    run(&path, &["sync"], 0);
+    run(&path, &["status"], 0);
+    let doc: toml::Table = toml::from_str(&fs::read_to_string(&cargo).unwrap()).unwrap();
+    assert_eq!(doc["package"]["rust-version"].as_str(), Some("1.100.1"));
+    edit(&cargo, "rust-version = \"1.100.1\"\n", "");
+    let deleted = snapshot(&path);
+    assert!(run(&path, &["sync"], 1).contains("conflict Cargo.toml#package.rust-version"));
+    assert_eq!(snapshot(&path), deleted);
 }
