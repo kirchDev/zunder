@@ -27,6 +27,69 @@ pub enum Failure {
     Cleanup(io::Error),
 }
 
+#[cfg(unix)]
+mod mcp {
+    use super::Failure;
+    use std::{
+        fs::{File, TryLockError},
+        io,
+        os::{fd::AsFd, unix::fs::MetadataExt},
+        sync::Mutex,
+    };
+
+    // Duplicates of the handler's stdin share a single flock. Only the last
+    // concurrent Program may release it, after finishing its own group.
+    static ACTIVE: Mutex<usize> = Mutex::new(0);
+
+    pub(super) struct Call(File);
+
+    impl Call {
+        pub(super) fn enter() -> Result<Option<Self>, Failure> {
+            let Some(id) = std::env::var_os("_ZUNDER_MCP_PROGRAMS") else {
+                return Ok(None);
+            };
+            let fd = io::stdin()
+                .as_fd()
+                .try_clone_to_owned()
+                .map_err(Failure::Setup)?;
+            let file = File::from(fd);
+            let meta = file.metadata().map_err(Failure::Setup)?;
+            if !meta.is_file()
+                || meta.nlink() != 0
+                || id != format!("{}:{}", meta.dev(), meta.ino()).as_str()
+            {
+                return Ok(None);
+            }
+            let mut active = ACTIVE.lock().unwrap();
+            if *active == 0 {
+                file.try_lock_shared().map_err(|err| match err {
+                    TryLockError::WouldBlock => Failure::Cancelled,
+                    TryLockError::Error(err) => Failure::Setup(err),
+                })?;
+            }
+            *active += 1;
+            Ok(Some(Self(file)))
+        }
+
+        pub(super) fn check(&self) -> Result<(), Failure> {
+            if self.0.metadata().map_err(Failure::Setup)?.len() == 0 {
+                return Err(Failure::Cancelled);
+            }
+            Ok(())
+        }
+    }
+
+    impl Drop for Call {
+        fn drop(&mut self) {
+            let mut active = ACTIVE.lock().unwrap();
+            *active -= 1;
+            if *active == 0 {
+                let _ = self.0.unlock();
+            }
+        }
+    }
+}
+
 impl Program<'_> {
     /// Run an absolute program and collect up to 1 MiB per stream. Check the
     /// caller's interrupt or cancellation source until both streams reach EOF.
@@ -37,7 +100,13 @@ impl Program<'_> {
         deadline: Instant,
         cancelled: impl Fn() -> bool,
     ) -> Result<Output, Failure> {
+        #[cfg(unix)]
+        let call = mcp::Call::enter()?;
         let check = || {
+            #[cfg(unix)]
+            if let Some(call) = &call {
+                call.check()?;
+            }
             if cancelled() {
                 Err(Failure::Cancelled)
             } else if Instant::now() >= deadline {

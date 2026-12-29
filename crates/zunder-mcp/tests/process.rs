@@ -6,7 +6,7 @@ use std::{
     process::{Child, Command, ExitCode, Stdio},
     sync::mpsc::{self, Receiver},
     thread,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use zunder::{App, Outcome};
 use zunder_mcp::{Effect, Kind, Param, Server, Tool};
@@ -133,7 +133,20 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
             .unwrap()
     );
     assert_eq!(io::stdin().read(&mut [0]).unwrap(), 0);
-    if input == "wait-1" {
+    if matches!(input.as_str(), "nested" | "deadline") {
+        let program = zunder::process::Program {
+            path: &env::current_exe().unwrap(),
+            args: &["nested-leaf".as_ref()],
+            allow_env: &[],
+        };
+        if input == "deadline" {
+            let result = program.run(&[], Instant::now() + Duration::from_secs(1), || false);
+            assert!(matches!(result, Err(zunder::process::Failure::Timeout)));
+        } else {
+            let result = program.run(&[], Instant::now() + Duration::from_secs(8), || false);
+            assert!(matches!(result, Err(zunder::process::Failure::Cancelled)));
+        }
+    } else if input == "wait-1" {
         fs::write(&input, []).unwrap();
         Command::new(env::current_exe().unwrap())
             .arg("leaf")
@@ -609,6 +622,56 @@ fn scheduling() {
         .expect("cancelled descendant is still running");
 }
 
+fn nested_deadline() {
+    let mut c = Client::scheduled();
+    c.call(json!(0), "inspect", "deadline");
+    c.barrier("nested-ready");
+    let reply = c.read();
+    assert_eq!(reply["result"]["isError"], false, "{reply}");
+    fs::File::open(c.dir.path().join("nested-lock"))
+        .unwrap()
+        .try_lock()
+        .expect("nested deadline left a child running");
+}
+
+fn nested_cancellation(eof: bool) {
+    let mut c = Client::scheduled();
+    c.call(json!(0), "inspect", "nested");
+    c.call(json!(1), "remote", "wait-remote");
+    c.barrier("wait-remote");
+    c.barrier("nested-ready");
+    let lock = fs::File::options()
+        .read(true)
+        .write(true)
+        .open(c.dir.path().join("nested-lock"))
+        .unwrap();
+    assert!(matches!(lock.try_lock(), Err(fs::TryLockError::WouldBlock)));
+    if eof {
+        drop(c.server.stdin.take());
+    } else {
+        c.cancel(json!(0));
+        c.request("ping", json!({}));
+    }
+    let start = Instant::now();
+    while let Err(err) = lock.try_lock() {
+        assert!(matches!(err, fs::TryLockError::WouldBlock));
+        assert!(
+            start.elapsed() < Duration::from_secs(2),
+            "nested program survived"
+        );
+        thread::sleep(Duration::from_millis(5));
+    }
+    c.release("nested-ready");
+    c.release("wait-remote");
+    if !eof {
+        assert_eq!(c.read()["id"], 1);
+    }
+    drop(c.server.stdin.take());
+    assert!(c.server.wait().unwrap().success());
+    c.barrier("wait-remote.done");
+    assert!(!c.dir.path().join("nested-done").exists());
+}
+
 fn eof() {
     let mut c = Client::scheduled();
     c.call(json!(0), "inspect", "wait-local");
@@ -869,6 +932,14 @@ fn presentation_boundary() {
 
 fn main() -> ExitCode {
     match env::args().nth(1).as_deref() {
+        Some("nested-leaf") => {
+            assert!(env::var_os("_ZUNDER_MCP_PROGRAMS").is_none());
+            let lock = fs::File::create("nested-lock").unwrap();
+            lock.lock().unwrap();
+            wait_for_release("nested-ready");
+            fs::write("nested-done", []).unwrap();
+            ExitCode::SUCCESS
+        }
         Some("leaf") => {
             let lock = fs::File::create("leaf-lock").unwrap();
             lock.lock().unwrap();
@@ -924,6 +995,9 @@ fn main() -> ExitCode {
         }
         Some("inspect" | "range" | "private") => child(),
         _ => {
+            nested_cancellation(false);
+            nested_cancellation(true);
+            nested_deadline();
             oversized_changes();
             optional_positionals();
             for action in ["cancel", "eof", "fail"] {
