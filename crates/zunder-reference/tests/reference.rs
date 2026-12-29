@@ -271,3 +271,136 @@ fn local_edit_after_planning_prevents_every_replacement() {
     assert_eq!(fs::read(root.join(STATE)).unwrap(), b"previous");
     assert!(!transaction::pending(root).unwrap());
 }
+
+#[derive(Subcommand)]
+enum Arguments {
+    Bulk {
+        #[arg(value_terminator = "end")]
+        names: Vec<String>,
+        #[arg(long)]
+        top: bool,
+        #[command(subcommand)]
+        command: Option<Child>,
+    },
+    Read {
+        #[arg(long, num_args = 0..=1, default_missing_value = "auto")]
+        style: Option<String>,
+        #[arg(long, value_parser = clap::builder::PossibleValuesParser::new([
+            clap::builder::PossibleValue::new("one").alias("old"),
+            clap::builder::PossibleValue::new("two").hide(true),
+        ]))]
+        mode: Option<String>,
+        #[arg(long, hide = true)]
+        internal: bool,
+        #[arg(long, num_args = 2, value_names = ["FROM", "TO"], value_parser = clap::value_parser!(u16).range(1024..))]
+        range: Vec<u16>,
+        #[arg(long, num_args = 2, value_names = ["A", "B"], value_parser = clap::builder::PossibleValuesParser::new([
+            clap::builder::PossibleValue::new("one").alias("old"),
+            clap::builder::PossibleValue::new("two").hide(true),
+        ]))]
+        choices: Vec<String>,
+    },
+    Item {
+        #[arg(long, num_args = 2)]
+        pair: Vec<String>,
+        #[arg(long)]
+        top: bool,
+        #[command(subcommand)]
+        command: Option<Child>,
+    },
+}
+
+#[derive(Subcommand)]
+enum Child {
+    #[command(visible_alias = "display")]
+    Show {
+        #[arg(long)]
+        child: bool,
+    },
+}
+
+#[derive(PartialEq)]
+enum Expect {
+    Literal,
+    Symbolic,
+    Hidden,
+    Invalid,
+}
+
+fn check_example(line: &str, expected: Expect) {
+    let demo = App::new("demo", "1.0", |_: Arguments, _| panic!("dispatch"));
+    let args: Vec<_> = line.split_whitespace().map(String::from).collect();
+    if matches!(expected, Expect::Literal | Expect::Hidden) {
+        demo.check_args(&args).unwrap();
+    }
+    if expected == Expect::Invalid && !line.contains('<') {
+        assert!(demo.check_args(&args).is_err(), "{line}");
+    }
+    let result =
+        zunder_reference::validate(&demo, &[], "docs/probe.md", &format!("line\n`{line}`"));
+    if matches!(expected, Expect::Literal | Expect::Symbolic) {
+        let examples = result.unwrap();
+        assert_eq!(
+            examples[0].matches("demo", &args[1..]),
+            expected == Expect::Literal,
+            "{line}"
+        );
+    } else {
+        let err = result.unwrap_err();
+        assert!(err.contains("docs/probe.md:2"), "{line}: {err}");
+    }
+}
+
+#[test]
+fn optional_values_leave_the_next_option_visible_to_validation() {
+    check_example("demo read --style <STYLE>", Expect::Symbolic);
+    for flag in ["--mode=old", "--mode=two", "--internal"] {
+        check_example(&format!("demo read --style {flag}"), Expect::Hidden);
+    }
+    for tail in ["", "auto", "--mode=one", "auto --mode one"] {
+        check_example(&format!("demo read --style {tail}"), Expect::Literal);
+    }
+}
+
+#[test]
+fn option_slots_keep_their_own_names_and_literal_parsers() {
+    check_example("demo read --range 1024 8081", Expect::Literal);
+    for values in ["<FROM> <TO>", "<FROM> 8081", "1024 <TO>"] {
+        check_example(&format!("demo read --range {values}"), Expect::Symbolic);
+    }
+    for values in [
+        "1024",
+        "1024 80",
+        "1024 8081 9999",
+        "<FROM>",
+        "<TO> <FROM>",
+        "<FROM> <FROM>",
+        "<FROM> 80",
+        "no <TO>",
+    ] {
+        check_example(&format!("demo read --range {values}"), Expect::Invalid);
+    }
+    for hidden in ["two", "old"] {
+        check_example(&format!("demo read --choices one {hidden}"), Expect::Hidden);
+        check_example(
+            &format!("demo read --choices <A> {hidden}"),
+            Expect::Invalid,
+        );
+    }
+    check_example("demo item --pair key show --top", Expect::Literal);
+    check_example("demo item --pair key show show --child", Expect::Literal);
+    check_example("demo item --pair key show --child", Expect::Invalid);
+}
+
+#[test]
+fn active_variadic_positionals_take_command_names_until_terminated() {
+    for name in ["show", "display"] {
+        check_example(&format!("demo bulk one {name} --top"), Expect::Literal);
+        check_example(&format!("demo bulk one {name} --child"), Expect::Invalid);
+        check_example(&format!("demo bulk {name} --child"), Expect::Literal);
+        check_example(
+            &format!("demo bulk one end {name} --child"),
+            Expect::Literal,
+        );
+    }
+}

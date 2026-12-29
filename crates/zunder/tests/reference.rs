@@ -3,10 +3,22 @@ use zunder::{App, Builtin};
 
 #[derive(Subcommand)]
 enum Tool {
+    Bulk {
+        #[arg(value_terminator = "end")]
+        names: Vec<String>,
+        #[arg(long)]
+        top: bool,
+        #[command(subcommand)]
+        command: Option<Child>,
+    },
     #[command(visible_alias = "i", alias = "internal")]
     Item {
         #[arg(short, long, visible_alias = "tag", visible_short_alias = 'L')]
         label: Option<String>,
+        #[arg(long, num_args = 0..=1, default_missing_value = "auto")]
+        style: Option<String>,
+        #[arg(long, num_args = 2)]
+        pair: Vec<String>,
         #[arg(long)]
         top: bool,
         #[command(subcommand)]
@@ -34,6 +46,15 @@ enum Item {
         sort: Option<String>,
     },
     Write,
+}
+
+#[derive(Subcommand)]
+enum Child {
+    #[command(visible_alias = "display")]
+    Show {
+        #[arg(long)]
+        child: bool,
+    },
 }
 
 fn app() -> App<'static, Tool> {
@@ -87,6 +108,33 @@ fn shell_registration_and_dynamic_candidates() {
             (vec!["item"], "--st", "--start", "--run"),
             (vec!["item", "--"], "-", "", "--run"),
             (vec![], "-", "", "--start"),
+            (vec!["item", "--style"], "--", "--top", "--sort"),
+            (vec!["item", "--style", "show"], "--", "--top", "--sort"),
+            (
+                vec!["item", "--pair", "key", "show"],
+                "--",
+                "--top",
+                "--sort",
+            ),
+            (
+                vec!["item", "--pair", "key", "show", "show"],
+                "--",
+                "--sort",
+                "--top",
+            ),
+            (vec!["bulk", "one"], "sh", "", "show"),
+            (vec!["bulk", "one"], "dis", "", "display"),
+            (vec!["bulk"], "dis", "display", "show"),
+            (vec!["bulk", "one", "show"], "--", "--top", "--child"),
+            (vec!["bulk", "one", "display"], "--", "--top", "--child"),
+            (vec!["bulk", "show"], "--", "--child", "--top"),
+            (vec!["bulk", "display"], "--", "--child", "--top"),
+            (
+                vec!["bulk", "one", "end", "display"],
+                "--",
+                "--child",
+                "--top",
+            ),
             (vec!["item", "--label", "show"], "--", "--top", "--sort"),
             (vec!["item", "--tag", "show"], "--", "--top", "--sort"),
             (vec!["item", "-l", "show"], "--", "--top", "--sort"),
@@ -113,7 +161,7 @@ fn shell_registration_and_dynamic_candidates() {
             let mut out = vec![];
             let args = ["demo", "--", "demo"]
                 .into_iter()
-                .chain(path)
+                .chain(path.iter().copied())
                 .chain([prefix]);
             assert_eq!(
                 app().completion().run_from(args, &mut out, Vec::new()),
@@ -122,7 +170,7 @@ fn shell_registration_and_dynamic_candidates() {
             let text = String::from_utf8(out).unwrap();
             assert!(
                 text.contains(wanted) && !text.contains(hidden),
-                "{prefix}: {text}"
+                "{path:?} {prefix}: {text}"
             );
         }
         let mut out = vec![];

@@ -234,13 +234,18 @@ impl<'a, C: Subcommand> App<'a, C> {
 fn symbolic(command: Command, depth: usize, placeholders: &[(usize, Id, String)]) -> Command {
     command
         .mut_args(|arg| {
-            let Some((_, _, token)) = placeholders.iter().find(|(level, id, _)| {
-                id == arg.get_id()
-                    && !matches!(id.as_str(), "zunder.format" | "zunder.schema")
-                    && (*level == depth || id == "zunder.color")
-            }) else {
+            let tokens: Vec<_> = placeholders
+                .iter()
+                .filter(|(level, id, _)| {
+                    id == arg.get_id()
+                        && !matches!(id.as_str(), "zunder.format" | "zunder.schema")
+                        && (*level == depth || id == "zunder.color")
+                })
+                .map(|(_, _, token)| token.clone())
+                .collect();
+            if tokens.is_empty() {
                 return arg;
-            };
+            }
             // clap exposes the erased parser through Command. The outer command
             // still owns arity, delimiters and relationships between arguments.
             let literal = Command::new("example").arg(
@@ -248,9 +253,8 @@ fn symbolic(command: Command, depth: usize, placeholders: &[(usize, Id, String)]
                     .ignore_case(arg.is_ignore_case_set())
                     .value_parser(arg.get_value_parser().clone()),
             );
-            let token = token.clone();
             arg.value_parser(move |value: &str| {
-                if value != token {
+                if !tokens.iter().any(|token| token == value) {
                     literal
                         .clone()
                         .try_get_matches_from(["example", "--", value])?;

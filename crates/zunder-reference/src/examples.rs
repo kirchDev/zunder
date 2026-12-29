@@ -1,4 +1,4 @@
-use clap::{Command, Subcommand, builder::PossibleValue};
+use clap::{Arg, Command, Subcommand, builder::PossibleValue};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use zunder::App;
 
@@ -149,10 +149,19 @@ fn parse<C: Subcommand>(
     let mut placeholders = Vec::new();
     let mut positional = 1;
     let mut options = true;
-    let mut pending = None;
+    let mut pending: Option<(&Arg, usize)> = None;
     for word in &words[1..] {
-        let (arg, value) = if let Some(arg) = pending.take() {
-            (arg, word.as_str())
+        let (arg, slot, value, attached) = if let Some((arg, slot)) = pending.take()
+            && (!options
+                || !word.starts_with('-')
+                || word == "-"
+                || arg.is_allow_hyphen_values_set()
+                || (arg.is_allow_negative_numbers_set() && word.parse::<f64>().is_ok()))
+            && !(options
+                && cmd.is_subcommand_precedence_over_arg_set()
+                && cmd.find_subcommand(word.as_str()).is_some())
+        {
+            (arg, slot, word.as_str(), false)
         } else if options && word == "--" {
             options = false;
             continue;
@@ -189,10 +198,10 @@ fn parse<C: Subcommand>(
                 continue;
             }
             let Some(value) = value else {
-                pending = Some(arg);
+                pending = (!arg.is_require_equals_set()).then_some((arg, 0));
                 continue;
             };
-            (arg, value)
+            (arg, 0, value, true)
         } else if options && let Some(child) = cmd.find_subcommand(word.as_str()) {
             if child.is_hide_set()
                 || !child
@@ -210,15 +219,30 @@ fn parse<C: Subcommand>(
                 .get_positionals()
                 .find(|a| a.get_index() == Some(positional) && !a.is_hide_set())
                 .ok_or_else(|| format!("unexpected command or argument {word}"))?;
-            if arg.get_num_args().unwrap().max_values() == 1 {
+            (arg, 0, word.as_str(), false)
+        };
+        // An attached value finishes its option. A positional only takes
+        // precedence over a command name once it has started.
+        if !attached {
+            if arg
+                .get_value_terminator()
+                .is_some_and(|term| term.as_str() == value)
+            {
+                if arg.is_positional() {
+                    positional += 1;
+                }
+                continue;
+            }
+            if slot + 1 < arg.get_num_args().unwrap().max_values() {
+                pending = Some((arg, slot + 1));
+            } else if arg.is_positional() {
                 positional += 1;
             }
-            (arg, word.as_str())
-        };
+        }
         if value.contains(['<', '>']) {
             let expected = arg
                 .get_value_names()
-                .and_then(|names| names.first())
+                .and_then(|names| names.get(slot).or_else(|| names.last()))
                 .map_or(arg.get_id().as_str(), |name| name.as_str());
             if value != format!("<{expected}>") {
                 return Err(format!("expected <{expected}>, found {value}"));
@@ -238,9 +262,6 @@ fn parse<C: Subcommand>(
                 }
             }
         }
-    }
-    if let Some(arg) = pending {
-        return Err(format!("missing value for {}", arg.get_id()));
     }
     app.check_example_args(&words, &placeholders)?;
     Ok(placeholders.is_empty().then_some(words))

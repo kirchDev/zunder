@@ -132,47 +132,63 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
     let mut level = &*command;
     let mut start = 0;
     let mut escaped = false;
+    let mut positional = 1;
     let mut pending: Option<(&Arg, usize)> = None;
     for (i, word) in words.iter_mut().enumerate().take(index).skip(1) {
         let Some(name) = word.to_str() else { continue };
-        if let Some((arg, count)) = pending.take()
-            && (!name.starts_with('-') || name == "-" || arg.is_allow_hyphen_values_set())
+        let (arg, count) = if let Some((arg, count)) = pending.take()
+            && (!name.starts_with('-')
+                || name == "-"
+                || arg.is_allow_hyphen_values_set()
+                || (arg.is_allow_negative_numbers_set() && name.parse::<f64>().is_ok()))
             && !(level.is_subcommand_precedence_over_arg_set()
                 && level.find_subcommand(name).is_some())
         {
-            if count + 1 < arg.get_num_args().unwrap().max_values()
-                && arg
-                    .get_value_terminator()
-                    .is_none_or(|v| v.as_str() != name)
-            {
-                pending = Some((arg, count + 1));
-            }
-            // clap_complete checks command names before pending option values.
-            // Keep the value slot but prevent it selecting a child a second time.
-            if level.find_subcommand(name).is_some() {
-                word.clear();
-            }
-            continue;
-        }
-        if word == "--" {
+            (arg, count)
+        } else if word == "--" {
             escaped = true;
             break;
-        }
-        if let Some(next) = level.find_subcommand(name) {
+        } else if let Some(next) = level.find_subcommand(name) {
             if next.is_hide_set() || !next.get_name_and_visible_aliases().contains(&name) {
                 return Some(Outcome::Success(String::new()));
             }
             level = next;
             start = i;
-        } else if name.starts_with('-')
-            && let Some(next) = level
+            positional = 1;
+            continue;
+        } else if name.starts_with('-') && name != "-" {
+            if let Some(next) = level
                 .get_subcommands()
                 .find(|child| crate::command_flags(child).any(|flag| flag == name))
+            {
+                level = next;
+                start = i;
+                positional = 1;
+            } else {
+                pending = value_option(level, name).map(|arg| (arg, 0));
+            }
+            continue;
+        } else if let Some(arg) = level
+            .get_positionals()
+            .find(|arg| arg.get_index() == Some(positional))
         {
-            level = next;
-            start = i;
-        } else if let Some(arg) = value_option(level, name) {
-            pending = Some((arg, 0));
+            (arg, 0)
+        } else {
+            continue;
+        };
+        if count + 1 < arg.get_num_args().unwrap().max_values()
+            && arg
+                .get_value_terminator()
+                .is_none_or(|v| v.as_str() != name)
+        {
+            pending = Some((arg, count + 1));
+        } else if arg.is_positional() {
+            positional += 1;
+        }
+        // clap_complete checks command names before pending values.
+        // Keep the value slot but prevent it selecting a child a second time.
+        if level.find_subcommand(name).is_some() {
+            word.clear();
         }
     }
 
