@@ -2,6 +2,7 @@ use crate::scan::markers;
 use std::{
     env, fs,
     io::{self, Read, Write},
+    os::fd::AsFd,
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -30,12 +31,35 @@ impl Transport for Receiver {
     }
 }
 
-// These streams are private to the MCP server and hook runner. Mirror the
-// very bytes written by the fixture before those consumers discard them.
-fn emit(name: &str, bytes: &[u8], mut stream: impl Write) {
-    fs::write(name, bytes).unwrap();
-    stream.write_all(bytes).unwrap();
-    stream.flush().unwrap();
+// The MCP server and hook runner consume these streams privately. Redirect
+// both descriptors before running the sample, then forward the complete bytes.
+pub fn capture(source: &str, run: fn() -> ExitCode) -> ExitCode {
+    let mut out = fs::File::from(io::stdout().as_fd().try_clone_to_owned().unwrap());
+    let mut err = fs::File::from(io::stderr().as_fd().try_clone_to_owned().unwrap());
+    let stdout = format!("{source}.stdout");
+    let stderr = format!("{source}.stderr");
+    rustix::stdio::dup2_stdout(fs::File::create_new(&stdout).unwrap()).unwrap();
+    rustix::stdio::dup2_stderr(fs::File::create_new(&stderr).unwrap()).unwrap();
+
+    let status = run();
+    io::stdout().flush().unwrap();
+    io::stderr().flush().unwrap();
+    io::copy(&mut fs::File::open(stdout).unwrap(), &mut out).unwrap();
+    io::copy(&mut fs::File::open(stderr).unwrap(), &mut err).unwrap();
+    status
+}
+
+fn direct_write(source: &str) {
+    let Ok(channel) = fs::read_to_string("inject") else {
+        return;
+    };
+    let dir = env::current_dir().unwrap();
+    let marker = &markers(dir.file_name().unwrap().to_str().unwrap())[0];
+    if channel == format!("{source}.stdout") {
+        println!("{marker}");
+    } else if channel == format!("{source}.stderr") {
+        eprintln!("{marker}");
+    }
 }
 
 pub fn hook() -> ExitCode {
@@ -47,8 +71,9 @@ pub fn hook() -> ExitCode {
             .iter()
             .all(|key| env::var_os(key).is_none())
     );
-    emit("hook.stdout", &event, io::stdout());
-    emit("hook.stderr", b"delivery rejected\n", io::stderr());
+    io::stdout().write_all(&event).unwrap();
+    eprintln!("delivery rejected");
+    direct_write("hook");
     ExitCode::from(7)
 }
 
@@ -171,8 +196,9 @@ pub fn cli() -> ExitCode {
     .run_from(env::args_os(), &mut app_out, &mut app_err);
     out.extend(app_out);
     logs.extend(app_err);
-    emit("child.stdout", &out, io::stdout());
-    emit("child.stderr", &logs, io::stderr());
+    io::stdout().write_all(&out).unwrap();
+    io::stderr().write_all(&logs).unwrap();
+    direct_write("child");
     code
 }
 

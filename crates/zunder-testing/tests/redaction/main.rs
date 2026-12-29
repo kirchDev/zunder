@@ -23,8 +23,8 @@ mod suite;
 fn main() -> std::process::ExitCode {
     use std::{env, process::ExitCode, thread};
     match env::args().nth(1).as_deref() {
-        Some("hook") => return sample::hook(),
-        Some("inspect") => return sample::cli(),
+        Some("hook") => return sample::capture("hook", sample::hook),
+        Some("inspect") => return sample::capture("child", sample::cli),
         Some("mcp") => sample::serve(),
         _ => {
             scan::controls();

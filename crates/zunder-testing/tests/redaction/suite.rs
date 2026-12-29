@@ -21,11 +21,25 @@ fn check_reply(bytes: &[u8], expected: &Value) {
 }
 
 pub fn run(case: &'static str) {
+    verify(case, None).unwrap();
+    if case == "mcp" {
+        for channel in ["child.stderr", "child.stdout", "hook.stdout", "hook.stderr"] {
+            assert_eq!(verify(case, Some(channel)), Err((case, channel, "token")));
+        }
+    }
+}
+
+type Leak = (&'static str, &'static str, &'static str);
+
+fn verify(case: &'static str, inject: Option<&str>) -> Result<(), Leak> {
     let root = tempfile::Builder::new()
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()
         .unwrap();
     let dir = root.path();
+    if let Some(channel) = inject {
+        fs::write(dir.join("inject"), channel).unwrap();
+    }
     let home = dir.join("home");
     fs::create_dir(&home).unwrap();
     let nonce = dir.file_name().unwrap().to_str().unwrap();
@@ -68,8 +82,8 @@ pub fn run(case: &'static str) {
     }
     let output = session.finish().unwrap();
     stdout.extend(output.stdout);
-    let scan = |channel, bytes: &[u8]| {
-        scan::check(case, channel, bytes, &markers).unwrap();
+    let scan = |channel, bytes: &[u8]| -> Result<(), Leak> {
+        scan::check(case, channel, bytes, &markers)?;
         for (marker, label) in markers.iter().zip(scan::LABELS) {
             let mut corrupted = bytes.to_vec();
             // Leaks after invalid UTF-8 must still be detected.
@@ -80,6 +94,7 @@ pub fn run(case: &'static str) {
                 Err((case, channel, label))
             );
         }
+        Ok(())
     };
     scan(
         if case == "mcp" {
@@ -88,21 +103,21 @@ pub fn run(case: &'static str) {
             "stdout"
         },
         &stdout,
-    );
-    scan("stderr", &output.stderr);
-    let read = |channel| {
+    )?;
+    scan("stderr", &output.stderr)?;
+    let read = |channel| -> Result<Vec<u8>, Leak> {
         let bytes =
             fs::read(dir.join(channel)).unwrap_or_else(|_| panic!("{case} {channel} missing"));
-        scan(channel, &bytes);
-        bytes
+        scan(channel, &bytes)?;
+        Ok(bytes)
     };
-    let child_out = read("child.stdout");
-    let child_err = read("child.stderr");
-    let command = read("command.event");
-    let url = read("url.event");
-    let hook_out = read("hook.stdout");
-    let hook_err = read("hook.stderr");
-    assert!(read("inputs.present") == b"yes");
+    let child_out = read("child.stdout")?;
+    let child_err = read("child.stderr")?;
+    let command = read("command.event")?;
+    let url = read("url.event")?;
+    let hook_out = read("hook.stdout")?;
+    let hook_err = read("hook.stderr")?;
+    assert!(read("inputs.present")? == b"yes");
 
     let event = json!({"schemaVersion":1,"tool":"sample","event":"finish","fields":{
         "code":"sample.denied","token":"[redacted]","indexed":"[redacted]","quoted":"[redacted]"
@@ -132,4 +147,5 @@ pub fn run(case: &'static str) {
     } else {
         assert!(output.status == 2 && stdout == child_out && output.stderr == child_err);
     }
+    Ok(())
 }

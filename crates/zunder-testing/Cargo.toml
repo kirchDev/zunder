@@ -20,6 +20,9 @@ zunder-update = { version = "0.0.0", path = "../zunder-update" }
 base64 = "0.22"
 rustix = { version = "1", features = ["process", "fs"] }
 
+[target.'cfg(unix)'.dev-dependencies]
+rustix = { version = "1", features = ["stdio"] }
+
 [dev-dependencies]
 zunder = { version = "0.0.0", path = "../zunder", features = ["https-hooks"] }
 zunder-diagnostic = { version = "0.0.0", path = "../zunder-diagnostic" }
