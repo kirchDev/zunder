@@ -195,7 +195,7 @@ impl<C: Config> Loader<C> {
 
     /// Also assess the selected containers themselves. A map's source and trust
     /// cannot be inferred from its children, which can include defaults.
-    /// Recover omitted static fields from Serde identifiers and typed defaults.
+    /// Recover omitted static fields from the Serde input declaration.
     pub fn load_with_parents(
         &self,
         flag: Option<&Path>,
@@ -399,38 +399,46 @@ fn declared<C: Config>(path: &[&str], raw: &Value) -> bool {
     match field {
         Field::Named => true,
         Field::Unknown => false,
-        Field::Buffered => {
-            project_sections::<C>(path, raw).is_some_and(|defaults| has_field(&defaults, path))
-        }
+        Field::Buffered => buffered_field::<C>(path, raw).unwrap_or(false),
     }
 }
 
-// Serde buffers both flattened fields and unknown names. Materialize only
-// absent ancestors, never the requested leaf. The typed section must produce
-// that name on its own. Source and trust still come from the original load.
-fn project_sections<C: Config>(path: &[&str], raw: &Value) -> Option<Value> {
-    let (_, parents) = path.split_last()?;
-    if parents.is_empty() {
-        return None;
-    }
-    let mut input = raw.clone();
-    let mut section = &mut input;
-    for name in parents {
+// Serde buffers both unknown keys and flattened fields. Only a typed consumer
+// can reject the marker. A catch-all map would reject it under other names too.
+fn buffered_field<C: Config>(path: &[&str], raw: &Value) -> Option<bool> {
+    use serde_value::{DeserializerError, Unexpected};
+
+    let (&name, parents) = path.split_last()?;
+    // Neither marker occurs in a file. A newtype field can unwrap the outer
+    // marker before its inner type sees the character.
+    let marker = Value::Newtype(Box::new(Value::Char(char::default())));
+    let rejects_marker = |key: &str| {
+        let mut input = raw.clone();
+        let mut section = &mut input;
+        for parent in parents {
+            let Value::Map(fields) = section else {
+                return None;
+            };
+            section = fields
+                .entry(Value::String(parent.to_string()))
+                .or_insert(Value::Unit);
+            if matches!(section, Value::Unit | Value::Option(None)) {
+                *section = Value::Map(BTreeMap::new());
+            }
+        }
         let Value::Map(fields) = section else {
             return None;
         };
-        section = fields
-            .entry(Value::String(name.to_string()))
-            .or_insert(Value::Unit);
-        if matches!(section, Value::Unit | Value::Option(None)) {
-            *section = Value::Map(BTreeMap::new());
-        }
-    }
-    if &input == raw {
-        return None;
-    }
-    let projected = C::deserialize(Input(input)).ok()?;
-    serde_value::to_value(projected).ok()
+        fields.insert(Value::String(key.to_owned()), marker.clone());
+        Some(matches!(
+            C::deserialize(Input(input)),
+            Err(DeserializerError::InvalidType(
+                Unexpected::NewtypeStruct | Unexpected::Char(_),
+                _
+            ))
+        ))
+    };
+    Some(rejects_marker(name)? && !rejects_marker(&format!("{name}\0"))?)
 }
 
 fn has_field(mut value: &Value, path: &[&str]) -> bool {

@@ -37,7 +37,19 @@ fn release() -> BuildIdentity {
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
 struct Common {
+    #[serde(skip_serializing_if = "String::is_empty")]
     zone: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    region: Option<u16>,
+    capacity: Weight,
+    #[serde(skip_serializing_if = "serde_json::Value::is_null")]
+    metadata: serde_json::Value,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct Extras {
+    #[serde(flatten)]
+    entries: BTreeMap<String, String>,
 }
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
@@ -54,6 +66,7 @@ struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     sparse: Option<Server>,
     nested: Option<FlattenedServer>,
+    extras: Option<Extras>,
 }
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
@@ -272,15 +285,85 @@ fn flattened_child_has_its_own_origin_even_under_an_absent_section() {
 }
 
 #[test]
+fn skipped_flattened_fields_use_input_presence_at_the_root_and_in_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Settings>::new(dir.path());
+    let file = dir.path().join("PRIVATE.json");
+    let keys: &[&[&str]] = &[
+        &["zone"],
+        &["region"],
+        &["nested", "zone"],
+        &["nested", "region"],
+    ];
+    for (input, supplied) in [
+        (
+            r#"{"zone":"","region":null,"nested":{}}"#,
+            [true, true, false, false],
+        ),
+        (
+            r#"{"nested":{"zone":"","region":null}}"#,
+            [false, false, true, true],
+        ),
+    ] {
+        fs::write(&file, input).unwrap();
+        let loaded = loader.load_with_parents(Some(&file), keys).unwrap();
+        for (key, present) in keys.iter().zip(supplied) {
+            let origin = loaded.origin(key).unwrap();
+            assert_eq!(origin.file.as_ref(), present.then_some(&file));
+            assert_eq!(
+                origin.source,
+                if present {
+                    Source::Flag
+                } else {
+                    Source::Default
+                }
+            );
+            assert_eq!(origin.trust, !present && *key != ["nested", "region"]);
+        }
+    }
+}
+
+#[test]
+fn ignored_names_and_flattened_maps_do_not_declare_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = release();
+    let file = dir.path().join("PRIVATE.toml");
+    fs::write(
+        &file,
+        "PRIVATE = ''\n[nested]\nPRIVATE = ''\n[extras]\nPRIVATE = ''",
+    )
+    .unwrap();
+    let check = |keys| {
+        let app = || {
+            sample(Info::new(&build).config(
+                Loader::<Settings>::new(dir.path()),
+                keys,
+                |_| "trusted",
+            ))
+        };
+        let args = ["sample", "info", "--config=PRIVATE.toml", "-vv"];
+        let (out, err) = capture(app(), &args, 2);
+        assert!(out.is_empty() && err.contains("info.config"));
+        let (out, err) = capture(app(), &[&args[..], &["--json"]].concat(), 2);
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert!(err.is_empty() && doc["error"]["code"] == "info.config");
+    };
+    check(&[&["PRIVATE"]]);
+    check(&[&["nested", "PRIVATE"]]);
+    check(&[&["extras", "unknown"]]);
+}
+
+#[test]
 fn typed_leaves_under_flatten_use_their_serialized_names_at_any_depth() {
     let dir = tempfile::tempdir().unwrap();
     let loader = Loader::<Settings>::new(dir.path());
     for name in [
-        "threads", "dry-run", "label", "ratio", "limit", "weight", "hosts", "zone",
+        "threads", "dry-run", "label", "ratio", "limit", "weight", "hosts", "zone", "region",
+        "capacity", "metadata",
     ] {
         let path = ["nested", "worker", name];
         let loaded = loader.load_with_parents(None, &[&path]).unwrap();
-        let origin = loaded.origin(&path).unwrap();
+        let origin = loaded.origin(&path).unwrap_or_else(|| panic!("{path:?}"));
         assert_eq!(origin.source, Source::Default);
         assert!(origin.file.is_none());
         assert!(!origin.trust);
