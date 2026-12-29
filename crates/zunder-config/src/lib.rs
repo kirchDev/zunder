@@ -195,8 +195,7 @@ impl<C: Config> Loader<C> {
 
     /// Also assess the selected containers themselves. A map's source and trust
     /// cannot be inferred from its children, which can include defaults.
-    /// For omitted values, use Serde's field identifiers to distinguish
-    /// declared defaults from unknown paths, even under a null section.
+    /// Recover omitted static fields from Serde identifiers and typed defaults.
     pub fn load_with_parents(
         &self,
         flag: Option<&Path>,
@@ -295,15 +294,11 @@ fn decode<C: Config>(
     // A skip_serializing_if field or a child of None can be missing from
     // the serialized value. Only recover paths declared by the input type.
     for &key in parents {
-        if loaded.origin(key).is_some() || !declared::<C>(key) {
+        if loaded.origin(key).is_some() || !declared::<C>(key, &raw) {
             continue;
         }
-        let supplied = key.iter().try_fold(&raw, |input, name| match input {
-            Value::Map(fields) => fields.get(&Value::String(name.to_string())),
-            _ => None,
-        });
         let path = key.iter().map(|name| name.to_string()).collect();
-        if supplied.is_some() {
+        if has_field(&raw, key) {
             loaded.record_origin(path, source, file);
         } else {
             loaded.record_origin(path, Source::Default, None);
@@ -389,14 +384,69 @@ impl<'de> Deserializer<'de> for Input {
     }
 }
 
-// Follow one declared field at a time without constructing a value.
-fn declared<C: Config>(path: &[&str]) -> bool {
-    let mut found = false;
+enum Field {
+    Unknown,
+    Named,
+    Buffered,
+}
+
+fn declared<C: Config>(path: &[&str], raw: &Value) -> bool {
+    let mut field = Field::Unknown;
     let _ = C::deserialize(FieldPath {
         path,
-        found: &mut found,
+        field: &mut field,
     });
-    found
+    match field {
+        Field::Named => true,
+        Field::Unknown => false,
+        Field::Buffered => {
+            project_sections::<C>(path, raw).is_some_and(|defaults| has_field(&defaults, path))
+        }
+    }
+}
+
+// Serde buffers both flattened fields and unknown names. Materialize only
+// absent ancestors, never the requested leaf. The typed section must produce
+// that name on its own. Source and trust still come from the original load.
+fn project_sections<C: Config>(path: &[&str], raw: &Value) -> Option<Value> {
+    let (_, parents) = path.split_last()?;
+    if parents.is_empty() {
+        return None;
+    }
+    let mut input = raw.clone();
+    let mut section = &mut input;
+    for name in parents {
+        let Value::Map(fields) = section else {
+            return None;
+        };
+        section = fields
+            .entry(Value::String(name.to_string()))
+            .or_insert(Value::Unit);
+        if matches!(section, Value::Unit | Value::Option(None)) {
+            *section = Value::Map(BTreeMap::new());
+        }
+    }
+    if &input == raw {
+        return None;
+    }
+    let projected = C::deserialize(Input(input)).ok()?;
+    serde_value::to_value(projected).ok()
+}
+
+fn has_field(mut value: &Value, path: &[&str]) -> bool {
+    for name in path {
+        while let Value::Option(Some(inner)) | Value::Newtype(inner) = value {
+            value = inner;
+        }
+        let Value::Map(fields) = value else {
+            return false;
+        };
+        let Some(child) = fields.get(&Value::String(name.to_string())) else {
+            return false;
+        };
+        value = child;
+    }
+    true
 }
 
 // A struct with a flattened sibling requests a map, but still decodes
@@ -430,7 +480,7 @@ impl<'de> Deserializer<'de> for FieldName<'_> {
 
 struct FieldPath<'a> {
     path: &'a [&'a str],
-    found: &'a mut bool,
+    field: &'a mut Field,
 }
 
 impl<'de> IntoDeserializer<'de, value::Error> for FieldPath<'_> {
@@ -440,15 +490,16 @@ impl<'de> IntoDeserializer<'de, value::Error> for FieldPath<'_> {
     }
 }
 
-// With flatten, Serde requests a typed value for a named field but buffers
-// unknown entries via deserialize_any. Only the former proves a leaf exists.
+// Even with flatten, directly named fields still request a typed value.
 macro_rules! typed_leaves {
     ($($method:ident $(($($arg:ty),+))?),+ $(,)?) => {
         $(
             fn $method<V: Visitor<'de>>(
                 self, $($(_: $arg,)+)? visitor: V,
             ) -> Result<V::Value, Self::Error> {
-                *self.found = self.path.is_empty();
+                if self.path.is_empty() {
+                    *self.field = Field::Named;
+                }
                 self.deserialize_any(visitor)
             }
         )+
@@ -465,9 +516,9 @@ impl<'de> Deserializer<'de> for FieldPath<'_> {
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
         match self.path {
-            [] => *self.found = true,
+            [] => *self.field = Field::Named,
             [name, ..] if !fields.contains(name) => {}
-            [_] => *self.found = true,
+            [_] => *self.field = Field::Named,
             _ => return self.deserialize_map(visitor),
         }
         self.deserialize_any(visitor)
@@ -477,20 +528,20 @@ impl<'de> Deserializer<'de> for FieldPath<'_> {
         if let Some((&name, rest)) = self.path.split_first() {
             let child = FieldPath {
                 path: rest,
-                found: self.found,
+                field: self.field,
             };
             return visitor.visit_map(value::MapDeserializer::new(std::iter::once((
                 FieldName(name),
                 child,
             ))));
         }
-        *self.found = true;
+        *self.field = Field::Named;
         self.deserialize_any(visitor)
     }
 
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
         if self.path.is_empty() {
-            *self.found = true;
+            *self.field = Field::Named;
             return self.deserialize_any(visitor);
         }
         visitor.visit_some(self)
@@ -505,6 +556,9 @@ impl<'de> Deserializer<'de> for FieldPath<'_> {
     }
 
     fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+        if self.path.is_empty() && matches!(self.field, Field::Unknown) {
+            *self.field = Field::Buffered;
+        }
         Err(serde::de::Error::custom("end of field path"))
     }
 

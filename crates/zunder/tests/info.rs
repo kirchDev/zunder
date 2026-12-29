@@ -66,6 +66,7 @@ struct FlattenedServer {
     ratio: f64,
     limit: Option<i32>,
     weight: Weight,
+    #[serde(default = "default_hosts")]
     hosts: BTreeMap<String, String>,
     worker: Option<Box<FlattenedServer>>,
     #[serde(flatten)]
@@ -81,6 +82,10 @@ struct Server {
     threads: u32,
     #[serde(rename = "PRIVATE_PROFILE")]
     profile: String,
+}
+
+fn default_hosts() -> BTreeMap<String, String> {
+    BTreeMap::from([("PRIVATE_HOST".into(), "PRIVATE_ADDRESS".into())])
 }
 
 fn empty_server(server: &Option<Server>) -> bool {
@@ -99,7 +104,9 @@ impl Config for Settings {
             key.first().map(String::as_str),
             Some("server" | "sparse" | "nested")
         ) {
-            return key[1..] == ["threads"] && source == Source::Default && file.is_none();
+            return (key[1..] == ["threads"] || key == ["nested", "zone"])
+                && source == Source::Default
+                && file.is_none();
         }
         source == Source::Default || key == ["hosts"]
     }
@@ -227,11 +234,49 @@ fn named_child_of_absent_section_with_flattened_sibling() {
 }
 
 #[test]
+fn flattened_child_has_its_own_origin_even_under_an_absent_section() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = release();
+    let app = || {
+        sample(Info::new(&build).config(
+            Loader::<Settings>::new(dir.path()),
+            &[&["nested", "zone"]],
+            |trusted| if *trusted { "trusted" } else { "untrusted" },
+        ))
+    };
+    for (input, source, trust) in [
+        (None, "default", "trusted"),
+        (Some(""), "default", "trusted"),
+        (Some("[nested]"), "default", "trusted"),
+        (Some("[nested]\nlabel = 'PRIVATE'"), "default", "trusted"),
+        (Some("[nested]\nzone = ''"), "flag", "untrusted"),
+        (Some("[nested]\nzone = 'PRIVATE'"), "flag", "untrusted"),
+    ] {
+        let mut args = vec!["sample", "info", "-vv"];
+        if let Some(text) = input {
+            fs::write(dir.path().join("PRIVATE.toml"), text).unwrap();
+            args.push("--config=PRIVATE.toml");
+        }
+        let (human, err) = capture(app(), &args, 0);
+        assert!(err.is_empty());
+        assert!(human.contains(&format!("nested.zone: {source} ({trust})\n")));
+        args.push("--json");
+        let (out, err) = capture(app(), &args, 0);
+        assert!(err.is_empty());
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            doc["data"]["config"],
+            json!({"keys":[{"key":"nested.zone","source":source,"trust":trust}],"omitted":true})
+        );
+    }
+}
+
+#[test]
 fn typed_leaves_under_flatten_use_their_serialized_names_at_any_depth() {
     let dir = tempfile::tempdir().unwrap();
     let loader = Loader::<Settings>::new(dir.path());
     for name in [
-        "threads", "dry-run", "label", "ratio", "limit", "weight", "hosts",
+        "threads", "dry-run", "label", "ratio", "limit", "weight", "hosts", "zone",
     ] {
         let path = ["nested", "worker", name];
         let loaded = loader.load_with_parents(None, &[&path]).unwrap();
@@ -239,6 +284,39 @@ fn typed_leaves_under_flatten_use_their_serialized_names_at_any_depth() {
         assert_eq!(origin.source, Source::Default);
         assert!(origin.file.is_none());
         assert!(!origin.trust);
+    }
+}
+
+#[test]
+fn repeated_sections_keep_the_original_file_and_trust_at_each_depth() {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Settings>::new(dir.path());
+    let file = dir.path().join("PRIVATE.json");
+    let keys: &[&[&str]] = &[
+        &["nested", "zone"],
+        &["nested", "worker", "zone"],
+        &["nested", "worker", "worker", "zone"],
+    ];
+    for (input, supplied) in [
+        (r#"{"nested":null}"#, 0),
+        (r#"{"nested":{"zone":"PRIVATE","worker":null}}"#, 1),
+        (r#"{"nested":{"zone":"","worker":{"zone":""}}}"#, 2),
+    ] {
+        fs::write(&file, input).unwrap();
+        let loaded = loader.load_with_parents(Some(&file), keys).unwrap();
+        for (index, key) in keys.iter().enumerate() {
+            let origin = loaded.origin(key).unwrap();
+            if index < supplied {
+                assert_eq!(origin.source, Source::Flag);
+                assert_eq!(origin.file.as_ref(), Some(&file));
+                assert!(!origin.trust);
+            } else {
+                assert_eq!(origin.source, Source::Default);
+                assert!(origin.file.is_none());
+                assert_eq!(origin.trust, index == 0);
+            }
+        }
+        assert_eq!(fs::read_to_string(&file).unwrap(), input);
     }
 }
 
@@ -411,6 +489,9 @@ fn unknown_schema_paths_still_fail() {
     check(&[&["hosts", "unknown"]]);
     check(&[&["nested", "unknown"]]);
     check(&[&["nested", "dry_run"]]);
+    check(&[&["nested", "hosts", "PRIVATE_HOST"]]);
+    check(&[&["nested", "worker", "unknown"]]);
+    check(&[&["nested", "worker", "zone", "unknown"]]);
     check(&[&["nested", "threads", "unknown"]]);
     check(&[&["nested", "worker", "hosts", "unknown"]]);
 }
