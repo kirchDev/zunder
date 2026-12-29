@@ -299,6 +299,50 @@ function project(dir, tool) {
   return root;
 }
 
+test('the site preset can package and install a local node-pre-gyp archive', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'site-archive-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const root = join(dir, 'tool');
+  execFileSync(resolve('target/debug/zunder'), ['new', root]);
+  const site = join(root, '.zunder/site');
+  await run('pnpm', ['install', '--offline', '--frozen-lockfile'], {
+    cwd: site
+  });
+
+  // Nuxt's file tracer only looks up bindings. A site build alone misses
+  // broken tar callbacks in the package and install commands.
+  let cli = join(site, 'package.json');
+  for (const dependency of [
+    'nuxt/package.json',
+    '@nuxt/nitro-server/package.json',
+    'nitropack/package.json',
+    '@vercel/nft',
+    '@mapbox/node-pre-gyp/bin/node-pre-gyp'
+  ]) {
+    cli = createRequire(cli).resolve(dependency);
+  }
+  writeFileSync(
+    join(dir, 'package.json'),
+    JSON.stringify({
+      name: 'probe',
+      version: '0.0.1',
+      main: 'index.js',
+      binary: {
+        module_name: 'probe',
+        module_path: 'lib',
+        host: 'file://./build/stage/'
+      }
+    })
+  );
+  const file = join(dir, 'lib/probe.node');
+  mkdirSync(join(dir, 'lib'));
+  writeFileSync(file, 'fixture');
+  await run(process.execPath, [cli, 'package'], { cwd: dir });
+  rmSync(file);
+  await run(process.execPath, [cli, 'install'], { cwd: dir });
+  assert.equal(readFileSync(file, 'utf8'), 'fixture');
+});
+
 test('published CLI documentation', async (t) => {
   const dir = mkdtempSync(join(tmpdir(), 'sites-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

@@ -3,3 +3,9 @@ nodeLinker: isolated
 allowBuilds:
   esbuild: false
   vue-demi: false
+
+# These parents still require older majors. Retire each override when the
+# upstream range includes the fixed release.
+overrides:
+  '@nuxt/content@3.17.1>zod': 4.6.7
+  'readdir-glob@3.0.1>minimatch': 11.0.27
