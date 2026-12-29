@@ -409,7 +409,9 @@ fn installer_creates_only_verified_pairs() {
         !busy.status.success() && String::from_utf8_lossy(&busy.stderr).contains("busy"),
         "{busy:?}"
     );
-    drop(lock);
+    // A concurrent fork can retain this file description until exec.
+    let _inherited = lock.try_clone().unwrap();
+    lock.unlock().unwrap();
     run(offline(root).arg("0.1.0"));
     assert_eq!(fs::read(dir.join("demo")).unwrap(), bytes);
     let install = Installation::new(
