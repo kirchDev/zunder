@@ -85,7 +85,7 @@ fn value_option<'a>(command: &'a Command, word: &str) -> Option<&'a Arg> {
             }
         }
     };
-    (arg.get_action().takes_values() && !arg.is_require_equals_set()).then_some(arg)
+    arg.get_action().takes_values().then_some(arg)
 }
 
 pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
@@ -135,8 +135,9 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
     let mut start = 0;
     let mut escaped = false;
     let mut pending: Option<(&Arg, usize)> = None;
-    for (i, word) in words.iter_mut().enumerate().take(index).skip(1) {
-        let Some(name) = word.to_str() else { continue };
+    let mut input = vec![words[0].clone()];
+    for (i, word) in words.iter().enumerate().take(index).skip(1) {
+        let name = word.to_str().unwrap_or_default();
         let named = level.find_subcommand(name);
         if let Some((arg, count)) = pending.take()
             && (!name.starts_with('-')
@@ -152,6 +153,7 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
             {
                 pending = Some((arg, count + 1));
             }
+            continue;
         } else if word == "--" {
             escaped = true;
         } else if !escaped {
@@ -171,14 +173,23 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
                 matched = matched.and_then(|m| m.subcommand_matches(next.get_name()));
                 level = next;
                 start = i;
+                input.clear();
+                input.push(word.clone());
                 continue;
             }
-            pending = value_option(level, name).map(|arg| (arg, 0));
+            if let Some(arg) = value_option(level, name) {
+                if !arg.is_require_equals_set() {
+                    pending = Some((arg, 0));
+                }
+                continue;
+            }
         }
         // clap_complete checks command names before values, even after --.
-        if named.is_some() {
-            word.clear();
-        }
+        input.push(if named.is_some() {
+            OsString::new()
+        } else {
+            word.clone()
+        });
     }
 
     escaped |= level.get_positionals().any(|arg| {
@@ -189,10 +200,53 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
             })
     });
 
+    let mut flags = !escaped
+        && pending.is_none_or(|(arg, count)| {
+            count >= arg.get_num_args().unwrap().min_values() && !arg.is_allow_hyphen_values_set()
+        });
+    let mut attached = None;
+    if flags
+        && prefix.starts_with("--")
+        && let Some((flag, value)) = prefix.split_once('=')
+        && let Some(arg) = value_option(level, flag)
+    {
+        // clap_complete recognizes long aliases only in separate words.
+        attached = Some(flag);
+        pending = Some((arg, 0));
+        flags = false;
+        input.extend([OsString::from(flag), OsString::from(value)]);
+    } else {
+        // Replay only the unfinished option. Otherwise clap_complete consumes
+        // values past a terminator or a bare option that requires '='.
+        if let Some((_, count)) = pending {
+            input.push(words[index - count - 1].clone());
+            input.resize(input.len() + count, OsString::new());
+        }
+        input.push(words[index].clone());
+    }
+
+    // After an option's minimum, clap_complete also asks the positional
+    // completer. Clap still gives ordinary words to the option, and even
+    // flags when it accepts hyphenated values.
+    let mut target = level.clone();
+    if let Some((option, count)) = pending {
+        target = target.mut_args(|arg| {
+            if !flags && arg.get_id() == option.get_id() {
+                arg.num_args(count + 1)
+            } else if arg.is_positional() {
+                arg.add(engine::ArgValueCompleter::new(|_: &std::ffi::OsStr| {
+                    Vec::new()
+                }))
+            } else {
+                arg
+            }
+        });
+    }
+    let cursor = input.len() - 1;
     let candidates = match engine::complete(
-        &mut level.clone(),
-        words[start..].to_vec(),
-        index - start,
+        &mut target,
+        input,
+        cursor,
         env::current_dir().ok().as_deref(),
     ) {
         Ok(values) => values,
@@ -245,11 +299,16 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
                 .flatten()
                 .map(|name| format!("-{name}"));
             words.extend(longs.chain(shorts).filter(|s| s.starts_with(&prefix)));
+        } else if let Some(flag) = attached {
+            words.push(format!(
+                "{flag}={}",
+                candidate.get_value().to_string_lossy()
+            ));
         } else if !candidate.get_value().to_str().is_some_and(selects_child) {
             words.push(candidate.get_value().to_string_lossy().into_owned());
         }
     }
-    if !escaped && pending.is_none_or(|(arg, n)| n >= arg.get_num_args().unwrap().min_values()) {
+    if flags {
         words.extend(
             level
                 .get_subcommands()
