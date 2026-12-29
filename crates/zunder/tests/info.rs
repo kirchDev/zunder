@@ -36,12 +36,20 @@ fn release() -> BuildIdentity {
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 #[serde(default)]
-struct Settings {
+struct Common {
     zone: String,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+struct Settings {
+    #[serde(flatten)]
+    common: Common,
     jobs: u32,
     #[serde(rename = "PRIVATE_KEY")]
     token: String,
     hosts: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "empty_server")]
     server: Option<Server>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sparse: Option<Server>,
@@ -53,6 +61,12 @@ struct Server {
     threads: u32,
     #[serde(rename = "PRIVATE_PROFILE")]
     profile: String,
+}
+
+fn empty_server(server: &Option<Server>) -> bool {
+    server
+        .as_ref()
+        .is_some_and(|s| s.threads == 0 && s.profile.is_empty())
 }
 
 impl Config for Settings {
@@ -169,6 +183,9 @@ fn explicit_null_keeps_the_file_source_only_for_the_parent() {
         ))
     };
     let defaults = serde_json::to_string(&Settings::default()).unwrap();
+    let serialized: Value = serde_json::from_str(&defaults).unwrap();
+    assert_eq!(serialized.get("server"), Some(&Value::Null));
+    assert!(serialized.get("sparse").is_none());
     for (name, text) in [
         ("PRIVATE.json", defaults.as_str()),
         ("PRIVATE.yaml", "server: null"),
@@ -231,7 +248,13 @@ fn skipped_section_preserves_parent_and_child_provenance_independently() {
     check(None, "default", "default", "trusted");
     let starter = loader.init(None).unwrap();
     let validated = loader.validate(Some(&starter)).unwrap();
-    assert!(validated.value.sparse.is_none());
+    assert!(validated.value.sparse.is_none() && validated.value.server.is_none());
+    let loaded = loader
+        .load_with_parents(Some(&starter), &[&["server", "threads"]])
+        .unwrap();
+    let child = loaded.origin(&["server", "threads"]).unwrap();
+    assert_eq!(child.source, Source::Default);
+    assert!(child.trust && child.file.is_none());
     check(Some("sample.toml"), "default", "default", "trusted");
 
     for (name, text) in [
@@ -250,6 +273,52 @@ fn skipped_section_preserves_parent_and_child_provenance_independently() {
 }
 
 #[test]
+fn skipped_defaults_cannot_hide_indexed_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Settings>::new(dir.path());
+    let file = dir.path().join("PRIVATE.yaml");
+    let build = release();
+    let app = || {
+        sample(Info::new(&build).config(
+            Loader::<Settings>::new(dir.path()),
+            &[&["server", "threads"]],
+            |trusted| if *trusted { "trusted" } else { "untrusted" },
+        ))
+    };
+    let args = ["sample", "info", "--config=PRIVATE.yaml", "-vv"];
+    let json_args = [&args[..], &["--json"]].concat();
+    for input in ["server: {threads: 0}", "server: {threads: 7}"] {
+        fs::write(&file, input).unwrap();
+        let (out, err) = capture(app(), &args, 0);
+        assert!(err.is_empty() && out.contains("server.threads: flag (untrusted)"));
+        let (out, err) = capture(app(), &json_args, 0);
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert!(err.is_empty());
+        assert_eq!(
+            doc["data"]["config"]["keys"],
+            json!([{"key":"server.threads","source":"flag","trust":"untrusted"}])
+        );
+    }
+    for input in [
+        "server: {0: 0}",
+        r#"server: [0, ""]"#,
+        "server: {0: 7}",
+        r#"server: [7, "PRIVATE"]"#,
+    ] {
+        fs::write(&file, input).unwrap();
+        let (out, err) = capture(app(), &args, 2);
+        assert!(out.is_empty() && err.contains("config.invalid"));
+        let (out, err) = capture(app(), &json_args, 2);
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert!(err.is_empty() && doc.get("data").is_none());
+        assert_eq!(doc["error"]["code"], "config.invalid");
+        let error = loader.validate(Some(&file)).err().unwrap();
+        assert_eq!(error.code, "config.invalid");
+        assert_eq!(loader.load(Some(&file)).err().unwrap(), error);
+    }
+}
+
+#[test]
 fn unknown_schema_paths_still_fail() {
     let dir = tempfile::tempdir().unwrap();
     let build = release();
@@ -262,6 +331,8 @@ fn unknown_schema_paths_still_fail() {
         let (out, err) = capture(app, &["sample", "info"], 2);
         assert!(out.is_empty() && err.contains("info.config"));
     };
+    check(&[&[]]);
+    check(&[&["unknown"]]);
     check(&[&["unknown", "threads"]]);
     check(&[&["jobs", "threads"]]);
     check(&[&["server", "unknown"]]);

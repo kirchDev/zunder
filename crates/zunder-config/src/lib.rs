@@ -66,15 +66,9 @@ impl<C: Config> Loaded<C> {
         file: Option<&Path>,
         parents: &[&[&str]],
     ) -> Result<(), ()> {
-        // Serde accepts positional structs and numeric field indices. Neither
-        // can be matched to the named fields used for provenance.
-        if let (Value::Map(_), Some(input)) = (value, raw) {
-            let Value::Map(fields) = input else {
-                return Err(());
-            };
-            if fields.keys().any(|key| !matches!(key, Value::String(_))) {
-                return Err(());
-            }
+        // A custom deserializer can also produce a map from another shape.
+        if matches!(value, Value::Map(_)) && raw.is_some_and(|input| !named_fields(input)) {
+            return Err(());
         }
         let container = match value {
             Value::Option(Some(inner)) | Value::Newtype(inner) => {
@@ -201,7 +195,7 @@ impl<C: Config> Loader<C> {
 
     /// Also assess the selected containers themselves. A map's source and trust
     /// cannot be inferred from its children, which can include defaults.
-    /// For omitted values, use Serde's static struct fields to distinguish
+    /// For omitted values, use Serde's field identifiers to distinguish
     /// declared defaults from unknown paths, even under a null section.
     pub fn load_with_parents(
         &self,
@@ -279,7 +273,7 @@ fn decode<C: Config>(
         (Some(path), Some("yaml" | "yml")) => return Err(unavailable(path)),
         _ => toml::from_str(text).map_err(|_| error())?,
     };
-    let value: C = raw.clone().deserialize_into().map_err(|_| error())?;
+    let value = C::deserialize(Input(raw.clone())).map_err(|_| error())?;
     if !value.valid() {
         return Err(error());
     }
@@ -318,8 +312,84 @@ fn decode<C: Config>(
     Ok(loaded)
 }
 
-// Follow a single path through Serde's static struct field lists. Stop
-// before constructing a value, including at a dynamic map or unknown name.
+// Positional structs and numeric field indices have no named source path.
+fn named_fields(input: &Value) -> bool {
+    matches!(input, Value::Map(fields) if fields.keys().all(|k| matches!(k, Value::String(_))))
+}
+
+// Check the input when Serde requests a struct. A later serialization
+// can omit the whole section, including explicitly supplied zeroes.
+struct Input(Value);
+
+impl<'de> IntoDeserializer<'de, serde_value::DeserializerError> for Input {
+    type Deserializer = Self;
+    fn into_deserializer(self) -> Self {
+        self
+    }
+}
+
+impl<'de> Deserializer<'de> for Input {
+    type Error = serde_value::DeserializerError;
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        _: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.deserialize_map(visitor)
+    }
+
+    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        if !named_fields(&self.0) {
+            return Err(serde::de::Error::custom("expected named fields"));
+        }
+        self.deserialize_any(visitor)
+    }
+
+    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        match self.0 {
+            Value::Map(fields) => visitor.visit_map(value::MapDeserializer::new(
+                fields.into_iter().map(|(key, value)| (key, Input(value))),
+            )),
+            Value::Seq(items) => {
+                visitor.visit_seq(value::SeqDeserializer::new(items.into_iter().map(Input)))
+            }
+            other => other.deserialize_any(visitor),
+        }
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        match self.0 {
+            Value::Unit | Value::Option(_) => self.0.deserialize_option(visitor),
+            _ => visitor.visit_some(self),
+        }
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_enum<V: Visitor<'de>>(
+        self,
+        name: &'static str,
+        variants: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        self.0.deserialize_enum(name, variants, visitor)
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf unit unit_struct seq tuple tuple_struct identifier ignored_any
+    }
+}
+
+// Follow one declared field at a time without constructing a value.
 fn declared<C: Config>(path: &[&str]) -> bool {
     let mut found = false;
     let _ = C::deserialize(FieldPath {
@@ -327,6 +397,35 @@ fn declared<C: Config>(path: &[&str]) -> bool {
         found: &mut found,
     });
     found
+}
+
+// A struct with a flattened sibling requests a map, but still decodes
+// its named fields as identifiers. A dynamic string key is not a field.
+struct FieldName<'a>(&'a str);
+
+impl<'de> IntoDeserializer<'de, value::Error> for FieldName<'_> {
+    type Deserializer = Self;
+    fn into_deserializer(self) -> Self {
+        self
+    }
+}
+
+impl<'de> Deserializer<'de> for FieldName<'_> {
+    type Error = value::Error;
+
+    fn deserialize_identifier<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        visitor.visit_str(self.0)
+    }
+
+    fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+        Err(serde::de::Error::custom("expected a field identifier"))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf unit unit_struct seq tuple tuple_struct map enum ignored_any
+        option newtype_struct struct
+    }
 }
 
 struct FieldPath<'a> {
@@ -350,23 +449,35 @@ impl<'de> Deserializer<'de> for FieldPath<'_> {
         fields: &'static [&'static str],
         visitor: V,
     ) -> Result<V::Value, Self::Error> {
-        if let Some((&name, rest)) = self.path.split_first()
-            && fields.contains(&name)
-        {
-            if !rest.is_empty() {
-                let child = FieldPath {
-                    path: rest,
-                    found: self.found,
-                };
-                return visitor
-                    .visit_map(value::MapDeserializer::new(std::iter::once((name, child))));
-            }
-            *self.found = true;
+        match self.path {
+            [] => *self.found = true,
+            [name, ..] if !fields.contains(name) => {}
+            [_] => *self.found = true,
+            _ => return self.deserialize_map(visitor),
         }
         self.deserialize_any(visitor)
     }
 
+    fn deserialize_map<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        if let Some((&name, rest)) = self.path.split_first() {
+            let child = FieldPath {
+                path: rest,
+                found: self.found,
+            };
+            return visitor.visit_map(value::MapDeserializer::new(std::iter::once((
+                FieldName(name),
+                child,
+            ))));
+        }
+        *self.found = true;
+        self.deserialize_any(visitor)
+    }
+
     fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        if self.path.is_empty() {
+            *self.found = true;
+            return self.deserialize_any(visitor);
+        }
         visitor.visit_some(self)
     }
 
@@ -384,7 +495,7 @@ impl<'de> Deserializer<'de> for FieldPath<'_> {
 
     serde::forward_to_deserialize_any! {
         bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
-        bytes byte_buf unit unit_struct seq tuple tuple_struct map enum identifier ignored_any
+        bytes byte_buf unit unit_struct seq tuple tuple_struct enum identifier ignored_any
     }
 }
 

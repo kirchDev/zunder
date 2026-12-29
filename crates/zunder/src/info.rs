@@ -224,13 +224,16 @@ impl<'a> Info<'a> {
             })?;
             let mut config = Provenance::default();
             for key in keys {
-                let origin = loaded.origin(key).ok_or_else(|| {
-                    Diagnostic::new(
-                        "info.config",
-                        "Missing configuration provenance",
-                        "Check the public configuration schema.",
-                    )
-                })?;
+                let origin = loaded
+                    .origin(key)
+                    .filter(|_| !key.is_empty())
+                    .ok_or_else(|| {
+                        Diagnostic::new(
+                            "info.config",
+                            "Missing configuration provenance",
+                            "Check the public configuration schema.",
+                        )
+                    })?;
                 let source = match origin.source {
                     Source::Flag => "flag",
                     Source::Environment => "environment",
