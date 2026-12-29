@@ -35,6 +35,8 @@ mod completion;
 mod globals;
 mod scope;
 pub use globals::Globals;
+#[cfg(feature = "process")]
+pub use zunder_process as process;
 #[cfg(feature = "update")]
 pub use zunder_update as update;
 

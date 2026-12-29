@@ -22,7 +22,8 @@ base64 = "0.22"
 rustix = { version = "1", features = ["process", "fs"] }
 
 [dev-dependencies]
-zunder = { version = "0.0.0", path = "../zunder" }
+zunder = { version = "0.0.0", path = "../zunder", features = ["https-hooks"] }
+zunder-term = { version = "0.0.0", path = "../zunder-term" }
 zunder-mcp = { version = "0.0.0", path = "../zunder-mcp" }
 
 [[test]]
@@ -31,4 +32,12 @@ harness = false
 
 [[test]]
 name = "examples"
+harness = false
+
+[[test]]
+name = "offline"
+harness = false
+
+[[test]]
+name = "scheduled"
 harness = false

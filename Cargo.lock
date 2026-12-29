@@ -1613,6 +1613,7 @@ dependencies = [
  "clap_complete",
  "clap_lex",
  "zunder-output",
+ "zunder-process",
  "zunder-term",
  "zunder-update",
 ]
@@ -1669,6 +1670,7 @@ dependencies = [
  "zunder",
  "zunder-diagnostic",
  "zunder-output",
+ "zunder-platform",
  "zunder-term",
 ]
 
@@ -1689,6 +1691,19 @@ version = "0.0.0"
 dependencies = [
  "rustix",
  "windows-sys 0.101.0",
+]
+
+[[package]]
+name = "zunder-process"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zunder-platform",
+ "zunder-term",
+ "zunder-update",
 ]
 
 [[package]]
@@ -1728,6 +1743,7 @@ dependencies = [
  "zunder",
  "zunder-mcp",
  "zunder-reference",
+ "zunder-term",
  "zunder-update",
 ]
 
