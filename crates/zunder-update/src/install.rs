@@ -28,7 +28,7 @@ pub enum Kind {
 pub struct Installation {
     pub(crate) dir: PathBuf,
     pub(crate) build: BuildIdentity,
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) running: String,
 }
 
@@ -42,7 +42,7 @@ impl Installation {
         Ok(Self {
             dir: dir.canonicalize()?,
             build,
-            #[cfg(unix)]
+            #[cfg(any(unix, windows))]
             running: digest(running),
         })
     }
@@ -76,7 +76,7 @@ impl Product {
 
     /// Read local evidence without starting a lookup, a lock or recovery.
     pub fn detect(&self, install: &Installation, owner: Ownership) -> Result<Kind, Error> {
-        #[cfg(unix)]
+        #[cfg(any(unix, windows))]
         {
             let paths = Paths::new(self, install)?;
             if paths.work.try_exists()? || paths.done.try_exists()? {
@@ -85,7 +85,7 @@ impl Product {
             let pair = paths.read()?;
             Ok(self.classify(install, owner, &pair))
         }
-        #[cfg(not(unix))]
+        #[cfg(not(any(unix, windows)))]
         {
             // Without native ACL evidence, never pronounce an installation trusted.
             Ok(match owner {
@@ -97,7 +97,7 @@ impl Product {
         }
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     pub(crate) fn classify(&self, install: &Installation, owner: Ownership, pair: &Pair) -> Kind {
         if owner == Ownership::Conflict {
             return Kind::Conflict;
@@ -138,21 +138,35 @@ pub(crate) fn managed(dir: &Path) -> bool {
         })
 }
 
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 pub(crate) use local::*;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod local {
     use super::*;
     use crate::{client::METADATA, verify::MAX_BINARY};
-    use rustix::{fs::OFlags, process::geteuid};
-    use std::{
-        fs::{self, File, Metadata},
-        io::{ErrorKind, Read},
-        os::unix::fs::{MetadataExt, OpenOptionsExt},
-    };
+    #[cfg(unix)]
+    use std::fs;
+    use std::io::{ErrorKind, Read};
+    use zunder_platform::access;
 
-    fn owned(meta: &Metadata) -> bool {
-        meta.uid() == geteuid().as_raw() || meta.uid() == 0
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+
+    // Only the original tool can supply the fresh, complete membership proof.
+    // The shared path never makes this exception.
+    #[cfg(unix)]
+    fn legacy_directory(dir: &Path) -> Result<(), Error> {
+        for (depth, path) in dir.ancestors().enumerate() {
+            let meta = fs::symlink_metadata(path)?;
+            let sticky = depth > 0 && meta.mode() & 0o1000 != 0;
+            if !meta.is_dir()
+                || (meta.uid() != 0 && meta.uid() != rustix::process::geteuid().as_raw())
+                || (!sticky && meta.mode() & 0o002 != 0)
+            {
+                return Err(Error::Untrusted);
+            }
+        }
+        Ok(())
     }
 
     pub(crate) struct Paths {
@@ -174,13 +188,13 @@ mod local {
             legacy_proof: bool,
         ) -> Result<Self, Error> {
             let dir = &install.dir;
-            let forbidden = if legacy_proof { 0o002 } else { 0o022 };
-            for (depth, path) in dir.ancestors().enumerate() {
-                let meta = fs::symlink_metadata(path)?;
-                let sticky = depth > 0 && meta.mode() & 0o1000 != 0;
-                if !meta.is_dir() || !owned(&meta) || (!sticky && meta.mode() & forbidden != 0) {
-                    return Err(Error::Untrusted);
-                }
+            if legacy_proof {
+                #[cfg(unix)]
+                legacy_directory(dir)?;
+                #[cfg(windows)]
+                return Err(Error::Unsupported);
+            } else if access::installation(dir).map_err(|_| Error::Untrusted)? != *dir {
+                return Err(Error::Untrusted);
             }
             let name = product.executable();
             Ok(Self {
@@ -197,11 +211,15 @@ mod local {
             if binary.mode & 0o111 == 0 || binary.bytes.is_empty() {
                 return Err(Error::Untrusted);
             }
-            let receipt = match Data::read(&self.receipt, METADATA) {
-                Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => None,
-                other => Some(other?),
-            };
+            let receipt = self.read_receipt()?;
             Ok(Pair { binary, receipt })
+        }
+
+        pub fn read_receipt(&self) -> Result<Option<Data>, Error> {
+            match Data::read(&self.receipt, METADATA) {
+                Err(Error::Io(e)) if e.kind() == ErrorKind::NotFound => Ok(None),
+                other => other.map(Some),
+            }
         }
     }
 
@@ -218,27 +236,22 @@ mod local {
 
     impl Data {
         pub fn read(path: &Path, limit: usize) -> Result<Self, Error> {
-            let meta = fs::symlink_metadata(path)?;
-            if !meta.is_file() || meta.nlink() != 1 || !owned(&meta) || meta.mode() & 0o7022 != 0 {
-                return Err(Error::Untrusted);
-            }
-            let file = File::options()
-                .read(true)
-                .custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32)
-                .open(path)?;
-            let opened = file.metadata()?;
-            if opened.dev() != meta.dev() || opened.ino() != meta.ino() {
-                return Err(Error::Untrusted);
-            }
+            let file = access::open_file(path).map_err(|error| match error.kind() {
+                ErrorKind::PermissionDenied => Error::Untrusted,
+                _ => Error::Io(error),
+            })?;
+            #[cfg(unix)]
+            let mode = file.metadata()?.mode() & 0o777;
+            // Windows protects these files by ACL. The journal still distinguishes
+            // executable and metadata records using the same two logical modes.
+            #[cfg(windows)]
+            let mode = if limit == MAX_BINARY { 0o755 } else { 0o600 };
             let mut bytes = Vec::new();
             file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
             if bytes.len() > limit {
                 return Err(Error::TooLarge);
             }
-            Ok(Self {
-                bytes,
-                mode: meta.mode() & 0o777,
-            })
+            Ok(Self { bytes, mode })
         }
     }
 }

@@ -13,6 +13,12 @@ pub(crate) const METADATA: usize = 1024 * 1024;
 pub trait Transport {
     type Body: Read;
     fn get(&mut self, url: &str, deadline: Instant) -> Result<Response<Self::Body>, Error>;
+    /// Optional single HTTPS JSON POST. Check the certificate, forbid redirects
+    /// and retries, enforce the deadline and discard the response body.
+    fn post(&mut self, _url: &str, _json: &[u8], _deadline: Instant) -> Result<u16, Error> {
+        Err(Error::NotStarted)
+    }
+
     fn now(&self) -> Instant {
         Instant::now()
     }
@@ -123,5 +129,42 @@ impl<'a, T: Transport> Client<'a, T> {
             }
         }
         Err(Error::Transport)
+    }
+}
+
+mod sealed {
+    pub trait Bounded {}
+    impl<T: super::Transport> Bounded for super::Client<'_, T> {}
+}
+
+/// One POST using the same transport and clock as the update client.
+pub trait JsonPost: sealed::Bounded {
+    fn post_json(&mut self, url: &str, json: &[u8], deadline: Instant) -> Result<(), Error>;
+}
+
+impl<T: Transport> JsonPost for Client<'_, T> {
+    fn post_json(&mut self, url: &str, json: &[u8], deadline: Instant) -> Result<(), Error> {
+        if json.len() > 16 * 1024 {
+            return Err(Error::TooLarge);
+        }
+        let host = url
+            .strip_prefix("https://")
+            .and_then(|s| s.split(['/', '?', '#']).next());
+        if !matches!(host,Some(h) if !h.is_empty() && !h.contains('@'))
+            || url.bytes().any(|b| !b.is_ascii_graphic() || b == b'\\')
+        {
+            return Err(Error::Transport);
+        }
+        if self.transport.now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        let status = self.transport.post(url, json, deadline);
+        if self.transport.now() >= deadline {
+            return Err(Error::Timeout);
+        }
+        match status? {
+            200..=299 => Ok(()),
+            _ => Err(Error::Transport),
+        }
     }
 }

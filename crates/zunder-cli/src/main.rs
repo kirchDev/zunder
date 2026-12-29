@@ -5,6 +5,7 @@ use zunder_term::{CheckedWriter, Stream};
 
 type Output = CheckedWriter<io::StdoutLock<'static>>;
 
+mod brand;
 mod destination;
 mod plan;
 mod product;
