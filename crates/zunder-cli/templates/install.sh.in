@@ -1,0 +1,36 @@
+#!/bin/sh
+set -eu
+umask 077
+bin='@bin@'
+key='@key@'
+version=${1:?supply an exact release version}
+case "$version" in *[!0-9A-Za-z.+-]*|[!0-9]*) exit 2;; esac
+tag="@prefix@$version"
+case "$(uname -s):$(uname -m)" in
+  Linux:x86_64) target=x86_64-unknown-linux-musl ;;
+  Linux:aarch64) target=aarch64-unknown-linux-musl ;;
+  Darwin:x86_64) target=x86_64-apple-darwin ;;
+  Darwin:arm64) target=aarch64-apple-darwin ;;
+  *) echo "Unsupported platform" >&2; exit 2 ;;
+esac
+asset="$bin-$target.tar.gz"
+dest="${HOME:?}/.local/bin"
+mkdir -p "$dest"
+work=$(mktemp -d "$dest/.install.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+cd "$work"
+for file in SHA256SUMS "$asset"; do
+  for part in "$file" "$file.sig"; do
+    curl -q --proto '=https' --proto-redir '=https' -fsSL "https://github.com/@repo@/releases/download/$tag/$part" -o "$part"
+  done
+  comment=$(minisign -V -Q -P "$key" -m "$file" -x "$file.sig")
+  sum=$(shasum -a 256 "$file")
+  digest=${sum%% *}
+  test "$comment" = "$bin tag=$tag file=$file sha256=$digest"
+done
+test "$(awk -v file="$asset" '$2 == file || $2 == "*"file {print tolower($1)}' SHA256SUMS)" = "$digest"
+test "$(tar -tzf "$asset")" = "$bin"
+tar -xOzf "$asset" "$bin" > executable
+test -s executable
+chmod 755 executable
+ln executable "$dest/$bin"

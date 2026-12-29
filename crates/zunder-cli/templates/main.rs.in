@@ -1,0 +1,45 @@
+#![forbid(unsafe_code)]
+pub mod release;
+use std::{io, process::ExitCode};
+use serde_json::json;
+use zunder::{App, Globals, Outcome};
+use zunder_mcp::{Effect, Kind, Param, Server, Tool};
+
+#[derive(clap::Subcommand)]
+enum Command {
+    /// Inspect a value.
+    Inspect { value: String },
+    /// Serve the inspect command over stdio.
+    Mcp,
+}
+
+fn handle(cmd: Command, globals: &Globals) -> Outcome {
+    match cmd {
+        Command::Inspect { value } if globals.format == "json" => Outcome::Success(format!(
+            "{}\n",
+            json!({"command":"inspect","data":{"value":value},"ok":true,"schemaVersion":1})
+        )),
+        Command::Inspect { value } => Outcome::Success(format!("{value}\n")),
+        Command::Mcp => {
+            let server = Server {
+                name: env!("CARGO_BIN_NAME"),
+                version: env!("CARGO_PKG_VERSION"),
+                tools: &[Tool {
+                    name: "inspect",
+                    description: "Inspect a value",
+                    effect: Effect::Local,
+                    command: &["inspect"],
+                    params: &[Param { name: "value", kind: Kind::Positional, required: true }],
+                }],
+            };
+            match server.serve(io::stdin().lock(), io::stdout()) {
+                Ok(()) => Outcome::Success(String::new()),
+                Err(error) => Outcome::Error(format!("MCP failed: {error:?}\n")),
+            }
+        }
+    }
+}
+
+fn main() -> ExitCode {
+    App::new(env!("CARGO_BIN_NAME"), env!("CARGO_PKG_VERSION"), handle).run()
+}

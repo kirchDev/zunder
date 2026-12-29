@@ -1,6 +1,7 @@
 [workspace]
 members = [
   "crates/zunder",
+  "crates/zunder-cli",
   "crates/zunder-config",
   "crates/zunder-diagnostic",
   "crates/zunder-mcp",

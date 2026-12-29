@@ -1573,6 +1573,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "zunder-cli"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "minisign",
+ "minisign-verify",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml",
+ "zunder-term",
+ "zunder-testing",
+ "zunder-update",
+]
+
+[[package]]
 name = "zunder-config"
 version = "0.0.0"
 dependencies = [

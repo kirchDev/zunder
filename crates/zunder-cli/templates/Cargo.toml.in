@@ -1,0 +1,22 @@
+[package]
+name = "@name@"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100.1"
+
+[package.metadata.zunder]
+bin = "@name@"
+repository = "kirchDev/@name@"
+tag-prefix = "v"
+npm = "@name@"
+env = "@env@"
+@key@
+
+[dependencies]
+clap = { version = "4.6", features = ["derive"] }
+serde_json = "1"
+zunder = { path = ".zunder/framework/zunder" }
+zunder-mcp = { path = ".zunder/framework/zunder-mcp" }
+
+[profile.release]
+panic = "abort"
