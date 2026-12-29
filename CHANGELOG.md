@@ -1,3 +1,10 @@
+# 0.1.1 (2026-12-29)
+
+## Bug fixes
+
+- **deps:** update tar, minimatch and zod in the Duxt site preset ([48af63d](https://github.com/kirchdev/zunder/commit/48af63d1d8288aa8bc63db6c8dfa0bea4ae8e974))
+- **deps:** remove the site tar override and node-pre-gyp patch ([040dfab](https://github.com/kirchdev/zunder/commit/040dfab8560d4666af6119898cffac0a23ad6cab))
+
 # 0.1.0 (2026-12-29)
 
 ## Features
