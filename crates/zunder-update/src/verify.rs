@@ -127,7 +127,15 @@ fn unpack(input: &[u8], name: &str) -> Option<Vec<u8>> {
         .take((METADATA + 1) as u64)
         .read_to_end(&mut tail)
         .ok()?;
-    (gzip.into_inner().is_empty()
+    // bsdtar can pad the signed gzip stream to the next 20-record block.
+    // Only that exact zero fill is padding. A second stream is never valid.
+    const BLOCK: usize = 20 * 512;
+    let padding = gzip.into_inner();
+    let complete = padding.is_empty()
+        || (input.len().is_multiple_of(BLOCK)
+            && padding.len() < BLOCK
+            && padding.iter().all(|b| *b == 0));
+    (complete
         && (1024..=METADATA).contains(&tail.len())
         && (binary.len() + tail.len()).is_multiple_of(512)
         && tail.iter().all(|b| *b == 0))

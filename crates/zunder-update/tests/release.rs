@@ -477,3 +477,22 @@ fn late_or_short_reads_never_reach_the_installed_pair() {
         assert_eq!(std::fs::read(dir.path().join("demo")).unwrap(), b"old");
     }
 }
+
+#[test]
+fn signed_tar_block_padding_cannot_hide_a_second_member() {
+    let signer = keys();
+    let fetch = |data: &[u8]| {
+        let server = signed(&signer, data, &format!("{}  {NAME}", hex(data)), "v2.0.0");
+        Client::new(&product(), server).download(&"2.0.0".parse().unwrap(), &signer.pk.to_base64())
+    };
+    let original = archive(&["demo"], b"new");
+    let mut padded = original.clone();
+    padded.resize(10240, 0);
+    assert_eq!(fetch(&original).unwrap().executable(), b"new");
+    assert_eq!(fetch(&padded).unwrap().executable(), b"new");
+    padded[10239] = 1;
+    assert!(matches!(fetch(&padded), Err(Error::Archive)));
+    let mut joined = original.repeat(2);
+    joined.resize(10240, 0);
+    assert!(matches!(fetch(&joined), Err(Error::Archive)));
+}
