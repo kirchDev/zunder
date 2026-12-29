@@ -308,10 +308,10 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "b150ba8c850b7fb0a29ab53aa8aa3d9f7df0c0e8");
+    assert_eq!(meta["revision"], "a24431611a6a7750e5e5a9c21bcfbd6645a08834");
     assert_eq!(
         meta["scaffold"],
-        "9780d7989132dafbde1ccf9850a53213c352967baa122012fa0076e29a54bed7"
+        "3df283a2daa78d64b64ef52add2d19fed167ae25df6212e44179e77e91478ed1"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
@@ -630,4 +630,229 @@ fn command_status_survives_closed_pipes() {
             .unwrap();
         assert_eq!(status.code(), Some(2), "{command}");
     }
+}
+
+fn palette() -> serde_json::Value {
+    json!({
+        "colors":{"accent":{"dark":"#38bdf8"}},
+        "terminal":{
+            "accent":{"ref":"colors.accent.dark","ansi256":75},
+            "info":{"rgb":"#010203","ansi256":0},
+            "success":{"rgb":"#040506","ansi256":255},
+            "warning":{"rgb":"#070809","ansi256":11},
+            "error":{"rgb":"#0a0b0c","ansi256":12}
+        }
+    })
+}
+
+#[test]
+fn sync_manages_terminal_palette() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("gitignore-sync");
+    run(&path, &["new"], 0);
+    let brand = path.join("docs/_assets/brand/brand.json");
+    fs::create_dir_all(brand.parent().unwrap()).unwrap();
+    fs::write(&brand, palette().to_string()).unwrap();
+    let generated = path.join("src/brand.rs");
+    assert!(run(&path, &["status"], 1).contains("change src/brand.rs"));
+    assert!(!generated.exists());
+    run(&path, &["sync"], 0);
+    let original = snapshot(&path);
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), original);
+    assert!(
+        fs::read_to_string(path.join("scripts/check.sh"))
+            .unwrap()
+            .contains("zunder status")
+    );
+    edit(&brand, "75", "209");
+    assert!(run(&path, &["status"], 1).contains("change src/brand.rs"));
+    run(&path, &["sync"], 0);
+    edit(&brand, "209", "75");
+    run(&path, &["sync"], 0);
+    assert_eq!(snapshot(&path), original);
+    fs::write(&generated, "local edits").unwrap();
+    let edited = snapshot(&path);
+    assert!(run(&path, &["sync"], 1).contains("conflict src/brand.rs"));
+    assert_eq!(snapshot(&path), edited);
+}
+
+#[test]
+fn validate_terminal_before_publishing_any_changes() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let brand = path.join("docs/_assets/brand/brand.json");
+    fs::create_dir_all(brand.parent().unwrap()).unwrap();
+    fs::write(
+        &brand,
+        include_str!("../../../docs/_assets/brand/brand.json"),
+    )
+    .unwrap();
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert!(!path.join("src/brand.rs").exists());
+    edit(path.join("Cargo.toml"), "kirchDev/demo", "kirchDev/changed");
+    for (pointer, value, field) in [
+        (
+            "/terminal",
+            json!({}),
+            "accent, info, success, warning, error",
+        ),
+        ("/terminal/info/rgb", json!("#ff00"), "terminal.info.rgb"),
+        (
+            "/terminal/accent/ref",
+            json!("colors.missing"),
+            "terminal.accent.ref",
+        ),
+        (
+            "/colors/accent/dark",
+            json!("#abcdefg"),
+            "terminal.accent.ref",
+        ),
+        (
+            "/terminal/error/ansi256",
+            json!(256),
+            "terminal.error.ansi256",
+        ),
+        (
+            "/terminal/warning/ansi256",
+            json!(-1),
+            "terminal.warning.ansi256",
+        ),
+        (
+            "/terminal/success/ansi256",
+            json!(1.5),
+            "terminal.success.ansi256",
+        ),
+        (
+            "/terminal",
+            {
+                let mut roles = palette()["terminal"].take();
+                roles["other"] = json!({});
+                roles
+            },
+            "terminal.other",
+        ),
+    ] {
+        let mut input = palette();
+        *input.pointer_mut(pointer).unwrap() = value;
+        fs::write(&brand, input.to_string()).unwrap();
+        let before = snapshot(&path);
+        let message = run(&path, &["sync"], 2);
+        assert!(message.contains(field), "{message}");
+        assert_eq!(snapshot(&path), before);
+    }
+}
+
+#[test]
+fn compiled_consumer_needs_no_brand_file_and_keeps_each_color_depth_independent() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("gis");
+    run(&path, &["new"], 0);
+    let brand = path.join("docs/_assets/brand/brand.json");
+    fs::create_dir_all(brand.parent().unwrap()).unwrap();
+    fs::write(
+        path.join("src/main.rs"),
+        r#"mod brand;
+use zunder::{App, Outcome, Role, Stream};
+#[derive(clap::Subcommand)]
+enum Tool {
+    #[command(flatten)]
+    Direct(Commands),
+    #[command(subcommand)]
+    More(Commands),
+}
+#[derive(clap::Subcommand)]
+enum Commands {
+    Show { path: String },
+    List { #[arg(short, long)] limit: Option<usize> },
+}
+fn main() -> std::process::ExitCode {
+    App::new("gis", "0.13.0", |_: Tool, globals| {
+        let mark = globals.style(Stream::Stdout, Role::Accent, "gis");
+        Outcome::Success(format!("{mark} ok\n"))
+    }).palette(brand::PALETTE).short_version().run()
+}"#,
+    )
+    .unwrap();
+
+    let build = |source: &serde_json::Value| {
+        fs::write(&brand, source.to_string()).unwrap();
+        run(&path, &["sync"], 0);
+        fs::remove_file(&brand).unwrap();
+        assert!(
+            Command::new(env!("CARGO"))
+                .current_dir(&path)
+                .env("CARGO_TARGET_DIR", tmp.path().join("target"))
+                .args(["build", "--offline"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let invoke = |depth: &str, args: &[&str]| {
+        let output = Command::new(tmp.path().join("target/debug/gis"))
+            .env_clear()
+            .env("NO_COLOR", "1")
+            .env("COLORTERM", depth)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let render = |depth| invoke(depth, &["show", "path", "--color=always"]);
+    let mut source = palette();
+    build(&source);
+    check_usage_errors(&tmp.path().join("target/debug/gis"));
+    let rgb = render("truecolor");
+    let indexed = render("");
+    assert_eq!(rgb, "\x1b[38;2;56;189;248mgis\x1b[0m ok\n");
+    assert_eq!(indexed, "\x1b[38;5;75mgis\x1b[0m ok\n");
+    assert_eq!(invoke("truecolor", &["show", "path"]), "gis ok\n");
+    assert_eq!(invoke("truecolor", &["--color=always", "-v"]), "0.13.0\n");
+    source["terminal"]["accent"]["ansi256"] = json!(209);
+    build(&source);
+    assert_eq!(render("24bit"), rgb);
+    let changed = render("");
+    assert_eq!(changed, "\x1b[38;5;209mgis\x1b[0m ok\n");
+    source["colors"]["accent"]["dark"] = json!("#ff875f");
+    build(&source);
+    assert_eq!(render(""), changed);
+    assert_eq!(render("truecolor"), "\x1b[38;2;255;135;95mgis\x1b[0m ok\n");
+}
+
+fn check_usage_errors(bin: &Path) {
+    let mut failures = Vec::new();
+    for command in [
+        &["list"][..],
+        &["more", "list"],
+        &["show", "path"],
+        &["more", "show", "path"],
+    ] {
+        for unexpected in [&["-x", "10"][..], &["10"]] {
+            for (selector, colored) in [
+                (&["--color=never"][..], false),
+                (&["--json"], false),
+                (&["--format", "json"], false),
+                (&["--color", "always"], true),
+            ] {
+                let args = [command, unexpected, selector].concat();
+                let output = Command::new(bin)
+                    .env_clear()
+                    .env(if colored { "NO_COLOR" } else { "FORCE_COLOR" }, "1")
+                    .args(&args)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(2), "{args:?}");
+                assert!(output.stdout.is_empty(), "{args:?}");
+                let err = String::from_utf8(output.stderr).unwrap();
+                assert!(err.contains(unexpected[0]), "{args:?} {err:?}");
+                if err.contains('\x1b') != colored {
+                    failures.push(args);
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "wrong diagnostic color: {failures:?}");
 }
