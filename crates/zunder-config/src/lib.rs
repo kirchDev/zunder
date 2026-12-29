@@ -4,7 +4,7 @@
 
 use serde::Serialize;
 use serde::de::{DeserializeOwned, Deserializer, IntoDeserializer, Visitor, value};
-use serde_value::Value;
+use serde_value::{DeserializerError, Unexpected, Value};
 use std::collections::BTreeMap;
 use std::fs;
 use std::marker::PhantomData;
@@ -277,6 +277,7 @@ fn decode<C: Config>(
         return Err(error());
     }
     let effective = serde_value::to_value(&value).map_err(|_| error())?;
+    check_shape::<C>(&raw, &raw, Some(&effective), &mut Vec::new()).map_err(|_| error())?;
     let mut loaded = Loaded {
         value,
         origins: BTreeMap::new(),
@@ -312,11 +313,78 @@ fn named_fields(input: &Value) -> bool {
     matches!(input, Value::Map(fields) if fields.keys().all(|k| matches!(k, Value::String(_))))
 }
 
+enum Segment<'a> {
+    Key(&'a Value),
+    Index(usize),
+}
+
+// Flatten buffers untyped content and replays it without Input. Walk the
+// original keys even when skip_serializing_if removes an entire subtree.
+fn check_shape<'a, C: Config>(
+    root: &Value,
+    input: &'a Value,
+    mut output: Option<&Value>,
+    path: &mut Vec<Segment<'a>>,
+) -> Result<(), ()> {
+    while let Some(Value::Newtype(inner) | Value::Option(Some(inner))) = output {
+        output = Some(inner);
+    }
+    match input {
+        Value::Map(fields) => {
+            for (key, child) in fields {
+                let Value::String(_) = key else {
+                    return Err(());
+                };
+                let effective = match output {
+                    Some(Value::Map(map)) => map.get(key),
+                    _ => None,
+                };
+                path.push(Segment::Key(key));
+                check_shape::<C>(root, child, effective, path)?;
+                path.pop();
+            }
+        }
+        Value::Seq(items) => {
+            let effective = match output {
+                Some(Value::Seq(items)) => Some(items),
+                Some(Value::Map(_)) => return Err(()),
+                _ => None,
+            };
+            if effective.is_none() && positional_struct::<C>(root, path)? {
+                return Err(());
+            }
+            for (index, child) in items.iter().enumerate() {
+                path.push(Segment::Index(index));
+                check_shape::<C>(root, child, effective.and_then(|v| v.get(index)), path)?;
+                path.pop();
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+// A sequence rejects a map before reading any element. A positional
+// struct also accepts a map and decodes field zero with its declared type.
+fn positional_struct<C: Config>(root: &Value, path: &[Segment<'_>]) -> Result<bool, ()> {
+    let mut probe = root.clone();
+    let mut section = &mut probe;
+    for segment in path {
+        section = match (section, segment) {
+            (Value::Map(fields), Segment::Key(key)) => fields.get_mut(key).ok_or(())?,
+            (Value::Seq(items), Segment::Index(index)) => items.get_mut(*index).ok_or(())?,
+            _ => return Err(()),
+        };
+    }
+    *section = Value::Map(BTreeMap::from([(Value::U64(0), marker())]));
+    Ok(rejects_marker(C::deserialize(probe).err().as_ref()))
+}
+
 // Check the input when Serde requests a struct. A later serialization
 // can omit the whole section, including explicitly supplied zeroes.
 struct Input(Value);
 
-impl<'de> IntoDeserializer<'de, serde_value::DeserializerError> for Input {
+impl<'de> IntoDeserializer<'de, DeserializerError> for Input {
     type Deserializer = Self;
     fn into_deserializer(self) -> Self {
         self
@@ -324,7 +392,7 @@ impl<'de> IntoDeserializer<'de, serde_value::DeserializerError> for Input {
 }
 
 impl<'de> Deserializer<'de> for Input {
-    type Error = serde_value::DeserializerError;
+    type Error = DeserializerError;
 
     fn deserialize_struct<V: Visitor<'de>>(
         self,
@@ -409,52 +477,114 @@ fn declared<C: Config>(path: &[&str], raw: &Value) -> bool {
 // Serde buffers both ignored names and flattened fields. Compare a typed
 // rejection at the requested name with the same marker under another name.
 fn buffered_field<C: Config>(path: &[&str], raw: &Value) -> Option<bool> {
-    use serde_value::{DeserializerError, Unexpected};
-
     let (&name, parents) = path.split_last()?;
-    // Neither marker occurs in a file. A newtype field can unwrap the outer
-    // marker before its inner type sees the character.
-    let marker = Value::Newtype(Box::new(Value::Char(char::default())));
-    let rejects_marker = |key: &str, guard_map: bool| {
+    let rejects = |key: &str, guard_map: bool| {
         let mut input = raw.clone();
-        let mut section = &mut input;
-        for parent in parents {
-            let Value::Map(fields) = section else {
-                return None;
-            };
-            section = fields
-                .entry(Value::String(parent.to_string()))
-                .or_insert(Value::Unit);
-            if matches!(section, Value::Unit | Value::Option(None)) {
-                *section = Value::Map(BTreeMap::new());
-            }
-        }
-        let Value::Map(fields) = section else {
-            return None;
-        };
+        let fields = section_mut(&mut input, parents)?;
         // Only the probe bypasses Input's named-field check. This index
         // sorts before string keys and survives Serde buffering. A flattened
         // struct skips it, but a string map must reject it before any value.
         if guard_map && fields.insert(Value::U64(u64::MAX), Value::Unit).is_some() {
             return None;
         }
-        fields.insert(Value::String(key.to_owned()), marker.clone());
-        Some(matches!(
-            C::deserialize(input),
-            Err(DeserializerError::InvalidType(
-                Unexpected::NewtypeStruct | Unexpected::Char(_),
-                _
-            ))
-        ))
+        fields.insert(Value::String(key.to_owned()), marker());
+        Some(rejects_marker(probe_error::<C>(input, parents).as_ref()))
     };
     let control = format!("{name}\0");
-    if !rejects_marker(name, false)? {
+    if !rejects(name, false)? {
         return Some(false);
     }
-    Some(
-        !rejects_marker(&control, false)?
-            || (rejects_marker(name, true)? && !rejects_marker(&control, true)?),
+    Some(!rejects(&control, false)? || (rejects(name, true)? && !rejects(&control, true)?))
+}
+
+// A newtype field can unwrap the outer marker before its inner type sees
+// the character. Neither marker occurs in a file.
+fn marker() -> Value {
+    Value::Newtype(Box::new(Value::Char(char::default())))
+}
+
+fn rejects_marker(error: Option<&DeserializerError>) -> bool {
+    matches!(
+        error,
+        Some(DeserializerError::InvalidType(
+            Unexpected::NewtypeStruct | Unexpected::Char(_),
+            _
+        ))
     )
+}
+
+fn section_mut<'a>(
+    mut value: &'a mut Value,
+    path: &[&str],
+) -> Option<&'a mut BTreeMap<Value, Value>> {
+    for name in path {
+        let Value::Map(fields) = value else {
+            return None;
+        };
+        value = fields
+            .entry(Value::String(name.to_string()))
+            .or_insert(Value::Unit);
+        if matches!(value, Value::Unit | Value::Option(None)) {
+            *value = Value::Map(BTreeMap::new());
+        }
+    }
+    match value {
+        Value::Map(fields) => Some(fields),
+        _ => None,
+    }
+}
+
+// Serde checks required siblings before replaying flattened fields. Complete
+// only the synthetic sections, and only for names the type reports missing.
+// A stand-in is useful only if decoding advances to a different field.
+fn probe_error<C: Config>(mut input: Value, parents: &[&str]) -> Option<DeserializerError> {
+    let mut error = C::deserialize(input.clone()).err();
+    if !matches!(error, Some(DeserializerError::MissingField(_))) {
+        return error;
+    }
+    let mut sections: Vec<_> = (1..=parents.len()).map(|n| parents[..n].to_vec()).collect();
+    'missing: while let Some(DeserializerError::MissingField(name)) = error {
+        let key = Value::String(name.to_owned());
+        for path in sections.iter().rev() {
+            if section_mut(&mut input, path)?.contains_key(&key) {
+                continue;
+            }
+            for value in [
+                Value::String("x".into()),
+                Value::U64(1),
+                Value::Bool(false),
+                Value::Seq(Vec::new()),
+                Value::Unit,
+                Value::Map(BTreeMap::new()),
+            ] {
+                let nested = matches!(value, Value::Map(_));
+                section_mut(&mut input, path)?.insert(key.clone(), value);
+                error = C::deserialize(input.clone()).err();
+                if let Some(DeserializerError::UnknownVariant(_, [variant, ..])) = error {
+                    section_mut(&mut input, path)?
+                        .insert(key.clone(), Value::String(variant.to_string()));
+                    error = C::deserialize(input.clone()).err();
+                }
+                if let Some(DeserializerError::MissingField(next)) = error {
+                    if next == name {
+                        break;
+                    }
+                    if nested && !path.contains(&name) {
+                        let mut child = path.clone();
+                        child.push(name);
+                        sections.push(child);
+                    }
+                    continue 'missing;
+                }
+                if error.is_none() || rejects_marker(error.as_ref()) {
+                    return error;
+                }
+            }
+            section_mut(&mut input, path)?.remove(&key);
+        }
+        return None;
+    }
+    error
 }
 
 fn has_field(mut value: &Value, path: &[&str]) -> bool {

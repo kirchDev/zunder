@@ -324,7 +324,41 @@ fn skipped_flattened_fields_use_input_presence_at_the_root_and_in_sections() {
 }
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
+struct Service {
+    endpoint: String,
+    #[serde(flatten)]
+    common: Common,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+enum Protocol {
+    #[default]
+    Local,
+    Remote,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct Address {
+    protocol: Protocol,
+    port: u16,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct Gateway {
+    address: Address,
+    active: bool,
+    peers: Vec<String>,
+    service: Option<Service>,
+    #[serde(flatten)]
+    common: Common,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
 struct Mixed {
+    gateway: Option<Gateway>,
+    #[serde(default)]
+    jobs: u32,
+    service: Option<Service>,
     nested: Option<MixedSection>,
     #[serde(flatten)]
     shared: Shared,
@@ -341,10 +375,12 @@ struct MixedSection {
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
 struct Shared {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    groups: Vec<(u32, String)>,
     #[serde(default)]
     pools: BTreeMap<String, Server>,
     cluster: Option<MixedSection>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "empty_server")]
     server: Option<Server>,
 }
 
@@ -356,6 +392,9 @@ impl Config for Mixed {
 
     fn trust(&self, source: Source, file: Option<&Path>, key: &[String]) -> bool {
         (key == ["server", "threads"]
+            || key == ["service", "zone"]
+            || key == ["gateway", "zone"]
+            || key == ["gateway", "service", "zone"]
             || key == ["cluster", "zone"]
             || key == ["nested", "zone"]
             || key == ["nested", "worker", "zone"])
@@ -412,9 +451,13 @@ fn check_mixed(keys: &'static [&'static [&'static str]; 2], cases: &[(Value, [bo
     check(None, &[false, false]);
     loader.init(None).unwrap();
     check(Some("sample.toml"), &[false, false]);
+    fs::write(dir.path().join("PRIVATE.toml"), "").unwrap();
+    check(Some("PRIVATE.toml"), &[false, false]);
     for (input, present) in cases {
-        fs::write(dir.path().join("PRIVATE.json"), input.to_string()).unwrap();
-        check(Some("PRIVATE.json"), present);
+        for name in ["PRIVATE.json", "PRIVATE.yaml"] {
+            fs::write(dir.path().join(name), input.to_string()).unwrap();
+            check(Some(name), present);
+        }
     }
 }
 
@@ -446,6 +489,8 @@ fn flattened_fields_beside_a_catch_all_keep_their_own_origins() {
     let keys: &[&[&str]] = &[
         &["nested", "unknown"],
         &["cluster", "unknown"],
+        &["service", "unknown"],
+        &["gateway", "service", "unknown"],
         &["server", "unknown"],
         &["pools", "unknown", "threads"],
     ];
@@ -455,6 +500,35 @@ fn flattened_fields_beside_a_catch_all_keep_their_own_origins() {
     for key in keys {
         assert!(loaded.origin(key).is_none(), "{key:?}");
     }
+}
+
+#[test]
+fn absent_service_does_not_require_a_private_endpoint_to_identify_its_zone() {
+    check_mixed(
+        &[&["service"], &["service", "zone"]],
+        &[
+            (json!({"service":null}), [true, false]),
+            (json!({"service":{"endpoint":"PRIVATE"}}), [true, false]),
+            (
+                json!({"service":{"endpoint":"PRIVATE","zone":""}}),
+                [true, true],
+            ),
+        ],
+    );
+}
+
+#[test]
+fn required_siblings_at_multiple_depths_do_not_hide_public_fields() {
+    check_mixed(
+        &[&["gateway", "zone"], &["gateway", "service", "zone"]],
+        &[
+            (json!({"gateway":null}), [false, false]),
+            (
+                json!({"gateway":{"address":{"protocol":"Local","port":80},"active":true,"peers":[],"zone":""}}),
+                [true, false],
+            ),
+        ],
+    );
 }
 
 #[test]
@@ -667,29 +741,45 @@ fn skipped_section_preserves_parent_and_child_provenance_independently() {
 
 #[test]
 fn skipped_defaults_cannot_hide_indexed_input() {
+    check_indexed::<Settings>(&[&["server", "threads"]]);
+}
+
+#[test]
+fn flattened_server_cannot_hide_indexed_input() {
+    check_indexed::<Mixed>(&[&["jobs"]]);
+    check_indexed::<Mixed>(&[&["server", "threads"]]);
+}
+
+fn check_indexed<C: Config<Trust = bool> + 'static>(keys: &'static [&'static [&'static str]]) {
     let dir = tempfile::tempdir().unwrap();
-    let loader = Loader::<Settings>::new(dir.path());
+    let loader = Loader::<C>::new(dir.path());
     let file = dir.path().join("PRIVATE.yaml");
     let build = release();
     let app = || {
-        sample(Info::new(&build).config(
-            Loader::<Settings>::new(dir.path()),
-            &[&["server", "threads"]],
-            |trusted| if *trusted { "trusted" } else { "untrusted" },
-        ))
+        sample(
+            Info::new(&build).config(Loader::<C>::new(dir.path()), keys, |trusted| {
+                if *trusted { "trusted" } else { "untrusted" }
+            }),
+        )
     };
     let args = ["sample", "info", "--config=PRIVATE.yaml", "-vv"];
     let json_args = [&args[..], &["--json"]].concat();
     for input in ["server: {threads: 0}", "server: {threads: 7}"] {
         fs::write(&file, input).unwrap();
+        loader.validate(Some(&file)).unwrap();
+        let (key, source) = if keys[0] == ["jobs"] {
+            ("jobs", "default")
+        } else {
+            ("server.threads", "flag")
+        };
         let (out, err) = capture(app(), &args, 0);
-        assert!(err.is_empty() && out.contains("server.threads: flag (untrusted)"));
+        assert!(err.is_empty() && out.contains(&format!("{key}: {source} (untrusted)")));
         let (out, err) = capture(app(), &json_args, 0);
         let doc: Value = serde_json::from_str(&out).unwrap();
         assert!(err.is_empty());
         assert_eq!(
             doc["data"]["config"]["keys"],
-            json!([{"key":"server.threads","source":"flag","trust":"untrusted"}])
+            json!([{"key":key,"source":source,"trust":"untrusted"}])
         );
     }
     for input in [
@@ -709,6 +799,51 @@ fn skipped_defaults_cannot_hide_indexed_input() {
         assert_eq!(error.code, "config.invalid");
         assert_eq!(loader.load(Some(&file)).err().unwrap(), error);
     }
+}
+
+#[test]
+fn flattened_collections_keep_their_shape() {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Mixed>::new(dir.path());
+    let file = dir.path().join("PRIVATE.yaml");
+    for input in ["groups: []", "groups: [[0, ''], [7, PRIVATE]]"] {
+        fs::write(&file, input).unwrap();
+        loader.validate(Some(&file)).unwrap();
+        let loaded = loader
+            .load_with_parents(Some(&file), &[&["groups"]])
+            .unwrap();
+        assert_eq!(loaded.origin(&["groups"]).unwrap().source, Source::Flag);
+    }
+}
+
+#[test]
+fn present_service_requires_its_private_endpoint() {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Mixed>::new(dir.path());
+    let file = dir.path().join("PRIVATE.yaml");
+    fs::write(&file, "service: { zone: PRIVATE }").unwrap();
+    assert_eq!(
+        loader.validate(Some(&file)).err().unwrap().code,
+        "config.invalid"
+    );
+    assert_eq!(
+        loader.load(Some(&file)).err().unwrap().code,
+        "config.invalid"
+    );
+    let build = release();
+    let app = || {
+        sample(Info::new(&build).config(
+            Loader::<Mixed>::new(dir.path()),
+            &[&["service", "zone"]],
+            |_| "untrusted",
+        ))
+    };
+    let args = ["sample", "info", "--config=PRIVATE.yaml", "-vv"];
+    let (out, err) = capture(app(), &args, 2);
+    assert!(out.is_empty() && err.contains("config.invalid"));
+    let (out, err) = capture(app(), &[&args[..], &["--json"]].concat(), 2);
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    assert!(err.is_empty() && doc["error"]["code"] == "config.invalid");
 }
 
 #[test]
