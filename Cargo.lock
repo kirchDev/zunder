@@ -1607,7 +1607,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zunder"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "clap_complete",
@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "zunder-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "flate2",
@@ -1650,7 +1650,7 @@ dependencies = [
 
 [[package]]
 name = "zunder-config"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "jsonschema",
@@ -1666,11 +1666,11 @@ dependencies = [
 
 [[package]]
 name = "zunder-diagnostic"
-version = "0.0.0"
+version = "0.1.0"
 
 [[package]]
 name = "zunder-mcp"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "serde",
@@ -1686,7 +1686,7 @@ dependencies = [
 
 [[package]]
 name = "zunder-output"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "serde",
@@ -1697,7 +1697,7 @@ dependencies = [
 
 [[package]]
 name = "zunder-platform"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rustix",
  "tempfile",
@@ -1706,7 +1706,7 @@ dependencies = [
 
 [[package]]
 name = "zunder-process"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "rustix",
  "serde_json",
@@ -1719,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "zunder-reference"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "pulldown-cmark",
@@ -1733,7 +1733,7 @@ dependencies = [
 
 [[package]]
 name = "zunder-registry"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "clap",
  "tempfile",
@@ -1744,14 +1744,14 @@ dependencies = [
 
 [[package]]
 name = "zunder-term"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "zunder-platform",
 ]
 
 [[package]]
 name = "zunder-testing"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "base64",
  "clap",
@@ -1774,7 +1774,7 @@ dependencies = [
 
 [[package]]
 name = "zunder-update"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "minisign",
@@ -1791,4 +1791,4 @@ dependencies = [
 
 [[package]]
 name = "zunder-version"
-version = "0.0.0"
+version = "0.1.0"

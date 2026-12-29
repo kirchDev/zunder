@@ -1,7 +1,9 @@
 [package]
 name = "zunder-version"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT"
-publish = false
+description = "Parse release versions and validate build identities for zunder command-line tools"
+repository = "https://github.com/kirchDev/zunder"
+publish = ["crates-io"]

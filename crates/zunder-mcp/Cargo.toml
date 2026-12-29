@@ -1,13 +1,13 @@
 [package]
 name = "zunder-mcp"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT"
 publish = false
 
 [dependencies]
-zunder-platform = { version = "0.0.0", path = "../zunder-platform" }
+zunder-platform = { version = "0.1.0", path = "../zunder-platform" }
 serde = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 struson = "0.8"
@@ -15,10 +15,10 @@ tempfile = "3"
 
 [dev-dependencies]
 clap = { version = "4.6", features = ["derive"] }
-zunder = { version = "0.0.0", path = "../zunder", features = ["process"] }
-zunder-diagnostic = { version = "0.0.0", path = "../zunder-diagnostic" }
-zunder-output = { version = "0.0.0", path = "../zunder-output" }
-zunder-term = { version = "0.0.0", path = "../zunder-term" }
+zunder = { version = "0.1.0", path = "../zunder", features = ["process"] }
+zunder-diagnostic = { version = "0.1.0", path = "../zunder-diagnostic" }
+zunder-output = { version = "0.1.0", path = "../zunder-output" }
+zunder-term = { version = "0.1.0", path = "../zunder-term" }
 
 [[test]]
 name = "process"
