@@ -374,13 +374,43 @@ impl<'a> Shape<'a> {
         !child.nodes.is_empty() && (rest.is_empty() || child.declares(rest))
     }
 
-    fn has_type(&self, kind: &str) -> bool {
-        self.nodes.iter().any(|node| {
-            let ty = &node["type"];
-            ty == kind
-                || ty
-                    .as_array()
-                    .is_some_and(|types| types.iter().any(|t| t == kind))
+    fn has_type(node: &Json, kind: &str) -> bool {
+        let ty = &node["type"];
+        ty == kind
+            || ty
+                .as_array()
+                .is_some_and(|types| types.iter().any(|t| t == kind))
+    }
+
+    // When Serde could decode a sequence as a struct, one collection branch
+    // must account for the whole sequence, including each tuple position.
+    fn matches_array(&self, node: &'a Json, items: &[Value]) -> bool {
+        let len = items.len() as u64;
+        Self::has_type(node, "array")
+            && node["minItems"].as_u64().is_none_or(|min| len >= min)
+            && node["maxItems"].as_u64().is_none_or(|max| len <= max)
+            && items.iter().enumerate().all(|(index, item)| {
+                let schema = node["prefixItems"].get(index).or_else(|| node.get("items"));
+                schema.is_none_or(|schema| Self::new(self.root, [schema]).matches_item(item))
+            })
+    }
+
+    fn matches_item(&self, item: &Value) -> bool {
+        if self.nodes.iter().all(|node| node.get("type").is_none()) {
+            return self.nodes.iter().all(|node| node.as_bool() != Some(false));
+        }
+        if let Value::Option(Some(inner)) | Value::Newtype(inner) = item {
+            return self.matches_item(inner);
+        }
+        self.nodes.iter().any(|node| match item {
+            Value::Map(_) => Self::has_type(node, "object"),
+            Value::Seq(items) => self.matches_array(node, items),
+            Value::Bool(_) => Self::has_type(node, "boolean"),
+            Value::String(_) | Value::Char(_) => Self::has_type(node, "string"),
+            Value::Option(None) | Value::Unit => Self::has_type(node, "null"),
+            Value::Bytes(_) => Self::has_type(node, "array"),
+            Value::F32(_) | Value::F64(_) => Self::has_type(node, "number"),
+            _ => Self::has_type(node, "integer") || Self::has_type(node, "number"),
         })
     }
 
@@ -400,8 +430,12 @@ impl<'a> Shape<'a> {
                 }
             }
             Value::Seq(items) => {
-                // A positional struct lacks the names needed to attribute its fields.
-                if self.has_type("object") && !self.has_type("array") {
+                if self.nodes.iter().any(|node| Self::has_type(node, "object"))
+                    && !self
+                        .nodes
+                        .iter()
+                        .any(|node| self.matches_array(node, items))
+                {
                     return Err(());
                 }
                 for (index, value) in items.iter().enumerate() {

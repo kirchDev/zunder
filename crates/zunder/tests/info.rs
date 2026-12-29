@@ -355,6 +355,10 @@ struct Gateway {
 
 #[derive(Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 struct Mixed {
+    #[serde(skip_serializing_if = "skip_one")]
+    one_first: Option<OneFirst>,
+    #[serde(skip_serializing_if = "skip_many")]
+    many_first: Option<ManyFirst>,
     socket: Option<Service<std::net::SocketAddr>>,
     pair: Option<Service<(String, u16)>>,
     gateway: Option<Gateway>,
@@ -393,7 +397,9 @@ impl Config for Mixed {
     type Trust = bool;
 
     fn trust(&self, source: Source, file: Option<&Path>, key: &[String]) -> bool {
-        (key == ["server", "threads"]
+        (key == ["one_first", "threads"]
+            || key == ["many_first", "threads"]
+            || key == ["server", "threads"]
             || key == ["service", "zone"]
             || key == ["pair", "zone"]
             || key == ["socket", "zone"]
@@ -927,6 +933,100 @@ fn check_server<C: Config<Trust = bool> + 'static>(
         let error = loader.validate(Some(&file)).err().unwrap();
         assert_eq!(error.code, "config.invalid");
         assert_eq!(loader.load(Some(&file)).err().unwrap(), error);
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+enum OneFirst {
+    One(Server),
+    Many(Vec<Server>),
+}
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+enum ManyFirst {
+    Many(Vec<Server>),
+    Counts(Vec<u32>),
+    Names(Vec<String>),
+    Pair(String, u32),
+    Label(String),
+    One(Server),
+}
+
+fn skip_one(value: &Option<OneFirst>) -> bool {
+    matches!(value, Some(OneFirst::One(s)) if s.threads == 0 && s.profile.is_empty())
+}
+
+fn skip_many(value: &Option<ManyFirst>) -> bool {
+    matches!(value, Some(ManyFirst::One(s)) if s.threads == 0 && s.profile.is_empty())
+}
+
+#[test]
+fn one_or_many_requires_named_servers_in_either_variant_order() {
+    check_collection("one_first", &[&["one_first", "threads"]]);
+    check_collection("many_first", &[&["many_first", "threads"]]);
+}
+
+#[test]
+fn collection_alternatives_accept_their_own_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Mixed>::new(dir.path());
+    let file = dir.path().join("PRIVATE.yaml");
+    for input in ["[1, 2]", "['a', 'b']", "['a', 2]", "local"] {
+        fs::write(&file, format!("many_first: {input}")).unwrap();
+        loader.validate(Some(&file)).unwrap();
+    }
+}
+
+fn check_collection(name: &str, public: &'static [&'static [&'static str]]) {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Mixed>::new(dir.path());
+    let build = release();
+    for file in ["PRIVATE.json", "PRIVATE.yaml"] {
+        let path = dir.path().join(file);
+        let flag = format!("--config={file}");
+        let args = ["sample", "info", &flag, "-vv"];
+        for input in [
+            json!({"threads":0}),
+            json!([{"threads":0}, {"threads":7}]),
+            json!([]),
+        ] {
+            fs::write(&path, json!({name:input}).to_string()).unwrap();
+            loader.validate(Some(&path)).unwrap();
+            let loaded = loader.load_with_parents(Some(&path), public).unwrap();
+            if input.is_object() {
+                let origin = loaded.origin(public[0]).unwrap();
+                assert_eq!(origin.source, Source::Flag);
+                assert!(!origin.trust);
+            }
+        }
+        for input in [json!([0, ""]), json!([7, "PRIVATE"]), json!([[0, ""]])] {
+            fs::write(&path, json!({name:input}).to_string()).unwrap();
+            let error = loader.load(Some(&path)).err().unwrap();
+            assert_eq!(error.code, "config.invalid");
+            assert_eq!(loader.validate(Some(&path)).err().unwrap(), error);
+            const JOBS: &[&[&str]] = &[&["jobs"]];
+            for keys in [public, JOBS] {
+                let app = || {
+                    sample(Info::new(&build).config(
+                        Loader::<Mixed>::new(dir.path()),
+                        keys,
+                        |_| "local",
+                    ))
+                };
+                let (out, err) = capture(app(), &args, 2);
+                assert!(out.is_empty() && err.contains("config.invalid"));
+                let json = capture(app(), &[&args[..], &["--json"]].concat(), 2);
+                assert_eq!(
+                    json,
+                    capture(app(), &[&args[..], &["--format=json"]].concat(), 2)
+                );
+                let doc: Value = serde_json::from_str(&json.0).unwrap();
+                assert_eq!(doc["error"]["code"], "config.invalid");
+                assert!(json.1.is_empty() && doc.get("data").is_none());
+            }
+        }
     }
 }
 
