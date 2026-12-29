@@ -1612,10 +1612,17 @@ dependencies = [
  "clap",
  "clap_complete",
  "clap_lex",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zunder-config",
+ "zunder-diagnostic",
  "zunder-output",
  "zunder-process",
  "zunder-term",
  "zunder-update",
+ "zunder-version",
 ]
 
 [[package]]
