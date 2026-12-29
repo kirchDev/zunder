@@ -1,8 +1,8 @@
 set -eu
 export npm_config_offline=true npm_config_ignore_scripts=true npm_config_cache="$PWD/cache"
 for dir in out/npm/*; do npm pack "./$dir" --ignore-scripts --offline; done
-mkdir consumer
-cd consumer
+mkdir 'npm consumer'
+cd 'npm consumer'
 npm install --ignore-scripts --offline --no-audit --no-fund ../*.tgz
 bin=node_modules/.bin/demo
 native=node_modules/@kirchdev/demo-linux-x64/bin/demo
@@ -49,7 +49,8 @@ chmod 711 "$native"
 reason=ENOENT
 fails "$bin"
 test "$(stat -c %a "$native")" = 711
-printf '#!%s/denied\n' "$PWD" > "$native"
+# Keep the interpreter path intact when the working directory contains spaces.
+printf '#!./denied\n' > "$native"
 touch denied
 chmod 644 denied "$native"
 reason=EACCES
