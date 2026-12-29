@@ -184,6 +184,7 @@ fn scaffold_checks_the_pair_as_shipped() {
     let (env, exits) = registry.references();
     assert!(!env.contains("HOME") && !env.contains("TREE_LOG"));
     assert!(exits.contains("| Installer | standard | install | pass-through | command failure |"));
+    assert!(exits.contains("| Installer | standard | install | 2 | missing or invalid version, unsupported platform or missing or empty HOME |"));
     assert!(registry.reads(Reader::Installer, "HOME"));
     let mut cli = Evidence::default();
     cli.exit("standard", "all", "success", 0);
@@ -194,4 +195,32 @@ fn scaffold_checks_the_pair_as_shipped() {
             .unwrap_err()
             .contains("Installer")
     );
+}
+
+#[test]
+fn ambient_names_preserve_case_without_relaxing_product_prefixes() {
+    let proxy = Variable {
+        name: "https_proxy",
+        readers: &[Reader::Installer],
+        ..PATH
+    };
+    let registry = Registry::resolve("oak", "TREE", &[proxy], &[], &[]).unwrap();
+    assert!(registry.reads(Reader::Installer, "https_proxy"));
+    assert!(!registry.reads(Reader::Installer, "HTTPS_PROXY"));
+    assert!(!registry.references().0.contains("https_proxy"));
+    assert!(Registry::resolve("oak", "tree", &[proxy], &[], &[]).is_err());
+}
+
+#[test]
+fn developer_findings_are_command_specific() {
+    let (_, page) = Registry::developer().unwrap().references();
+    for cmd in ["new", "status", "sync"] {
+        assert!(page.contains(&format!("| Binary | standard | {cmd} | 0 | success |")));
+        assert!(page.contains(&format!("| Binary | standard | {cmd} | 2 | error |")));
+        assert_eq!(
+            page.contains(&format!("| Binary | standard | {cmd} | 1 | finding |")),
+            cmd != "new"
+        );
+    }
+    assert!(!page.contains("| all | 1 |"));
 }

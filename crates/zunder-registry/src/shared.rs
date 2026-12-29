@@ -38,7 +38,24 @@ pub const TERM: Variable = Variable {
 
 impl Registry {
     pub fn developer() -> Result<Self, String> {
-        Self::resolve("zunder", "ZUNDER", &[PATH], &STANDARD[..3], &[])
+        let mut exits = Vec::new();
+        for command in ["new", "status", "sync"] {
+            exits.push(Exit {
+                command,
+                ..STANDARD[0]
+            });
+            exits.push(Exit {
+                command,
+                ..STANDARD[2]
+            });
+            if command != "new" {
+                exits.push(Exit {
+                    command,
+                    ..STANDARD[1]
+                });
+            }
+        }
+        Self::resolve("zunder", "ZUNDER", &[PATH], &exits, &[])
     }
 }
 
@@ -75,7 +92,10 @@ impl Registry {
                 STANDARD[2],
                 install(Status::Fixed(0), "installed"),
                 install(Status::Fixed(1), "validation failed"),
-                install(Status::Fixed(2), "invalid version or unsupported platform"),
+                install(
+                    Status::Fixed(2),
+                    "missing or invalid version, unsupported platform or missing or empty HOME",
+                ),
                 install(Status::Forwarded, "command failure"),
             ],
             &[],

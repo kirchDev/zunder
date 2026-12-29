@@ -28,14 +28,12 @@ fn developer_cli_passes_only_the_search_path_to_policy() {
             .unwrap()
             .success()
     );
+    let search = format!("{}:/usr/bin:/bin", dir.display());
     let run = |cmd: &str| {
         Command::new(target.join("debug/zunder"))
             .env_clear()
             .current_dir(dir)
-            .env(
-                "PATH",
-                format!("{}:{}", dir.display(), std::env::var("PATH").unwrap()),
-            )
+            .env("PATH", &search)
             .env("UNRELATED", "marker")
             .args([cmd])
             .arg(&project)
@@ -43,40 +41,91 @@ fn developer_cli_passes_only_the_search_path_to_policy() {
             .unwrap()
     };
     let mut cli = binary_reads(&target, "zunder.mir");
-    cli.exit("standard", "all", "error", status(&run("status")));
-    cli.exit("standard", "all", "success", status(&run("new")));
+    for command in ["status", "sync"] {
+        cli.exit("standard", command, "error", status(&run(command)));
+    }
+    cli.exit("standard", "new", "success", status(&run("new")));
+    cli.exit("standard", "new", "error", status(&run("new")));
     shim(
         dir,
         "node",
         r#"test -z "${UNRELATED-}" && printf '%s' "$PATH" > ../search"#,
     );
-    let output = run("status");
-    assert!(output.status.success());
-    assert!(
-        fs::read_to_string(dir.join("search"))
-            .unwrap()
-            .starts_with(dir.to_str().unwrap())
-    );
+    for command in ["status", "sync"] {
+        cli.exit("standard", command, "success", status(&run(command)));
+    }
+    assert_eq!(fs::read_to_string(dir.join("search")).unwrap(), search);
     fs::write(project.join("deny.toml"), "changed").unwrap();
-    cli.exit("standard", "all", "finding", status(&run("status")));
+    for command in ["status", "sync"] {
+        let output = run(command);
+        assert!(String::from_utf8_lossy(&output.stdout).contains("conflict deny.toml"));
+        cli.exit("standard", command, "finding", status(&output));
+    }
     Registry::developer()
         .unwrap()
         .check(Some(&cli), None)
         .unwrap();
 }
 
-// The template uses lowercase locals and positional arguments. Uppercase
-// expansions are runtime inputs, including optional reads such as ${NAME:-}.
+// The generated script binds locals with simple assignments, case arms and
+// for loops. Inspect each right-hand side before binding its destination.
 fn shell_reads(script: &str) -> Evidence {
+    fn identifier(text: &str) -> &str {
+        if !text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
+            return "";
+        }
+        let end = text
+            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
+            .unwrap_or(text.len());
+        &text[..end]
+    }
+
     let mut evidence = Evidence::default();
-    for word in script.split('$').skip(1) {
-        let name = word
-            .trim_start_matches('{')
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .next()
-            .unwrap();
-        if name.starts_with(|c: char| c.is_ascii_uppercase() || c == '_') {
-            evidence.reads.insert(name.into());
+    let mut locals = std::collections::BTreeSet::new();
+    for line in script.lines().map(str::trim_start) {
+        if line.starts_with('#') {
+            continue;
+        }
+        let mut quoted = false;
+        let mut chars = line.char_indices();
+        while let Some((i, ch)) = chars.next() {
+            match ch {
+                '#' if !quoted && (i == 0 || line[..i].ends_with(char::is_whitespace)) => break,
+                '\\' => {
+                    chars.next();
+                }
+                '\'' if !quoted => {
+                    chars
+                        .find(|(_, c)| *c == '\'')
+                        .expect("installer: unterminated literal");
+                }
+                '"' => quoted = !quoted,
+                '$' => {
+                    let rest = chars.as_str();
+                    let name = identifier(
+                        rest.strip_prefix("{#")
+                            .or_else(|| rest.strip_prefix('{'))
+                            .unwrap_or(rest),
+                    );
+                    if !name.is_empty() && !locals.contains(name) {
+                        evidence.reads.insert(name.into());
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(binding) = line.strip_prefix("for ") {
+            locals.insert(identifier(binding));
+        } else {
+            let assignment = line
+                .split_once(") ")
+                .filter(|(pattern, _)| !pattern.contains(char::is_whitespace))
+                .map_or(line, |(_, arm)| arm.trim_start());
+            if let Some((name, _)) = assignment.split_once('=')
+                && identifier(name) == name
+            {
+                locals.insert(name);
+            }
         }
     }
     evidence
@@ -87,65 +136,70 @@ fn installer(dir: &Path, script: &Path) -> Evidence {
     // Local command doubles leave a marker in place of a downloaded executable.
     let bin = dir.join("bin");
     fs::create_dir(&bin).unwrap();
+    let home = dir.join("false");
+    let run = |args: &[&str], destination: Option<&Path>| {
+        let mut sh = Command::new("/bin/sh");
+        sh.arg(script)
+            .args(args)
+            .current_dir(dir)
+            .env_clear()
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        if let Some(value) = destination {
+            sh.env("HOME", value);
+        }
+        sh.output().unwrap()
+    };
+    let mut invalid = |args: &[&str], destination: Option<&Path>, message: &str| {
+        let output = run(args, destination);
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+        evidence.exit(
+            "standard",
+            "install",
+            "missing or invalid version, unsupported platform or missing or empty HOME",
+            status(&output),
+        );
+    };
+    shim(&bin, "curl", "exit 99");
+    shim(&bin, "uname", "echo unsupported");
+    invalid(&["1.0"], Some(&home), "Unsupported platform");
     shim(
         &bin,
         "uname",
         r#"case $1 in -s) echo Linux;; -m) echo x86_64;; esac"#,
     );
-    let home = dir.join("false");
-    for empty in [true, false] {
-        let mut sh = Command::new("/bin/sh");
-        sh.arg(script)
-            .arg("1.0")
-            .current_dir(dir)
-            .env_clear()
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
-        if empty {
-            sh.env("HOME", "");
-        }
-        let output = sh.output().unwrap();
-        assert!(
-            !output.status.success() && String::from_utf8_lossy(&output.stderr).contains("HOME")
-        );
-    }
-    let run = |arg: &str| {
-        let output = Command::new("/bin/sh")
-            .arg(script)
-            .arg(arg)
-            .current_dir(dir)
-            .env_clear()
-            .env("HOME", &home)
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .output()
-            .unwrap();
-        status(&output)
-    };
-    evidence.exit(
-        "standard",
-        "install",
-        "invalid version or unsupported platform",
-        run("bad"),
-    );
+    invalid(&[], Some(&home), "supply an exact release version");
+    invalid(&[""], Some(&home), "supply an exact release version");
+    invalid(&["bad"], Some(&home), "");
+    invalid(&["1/2"], Some(&home), "");
+    invalid(&["1.0"], None, "HOME");
+    invalid(&["1.0"], Some(Path::new("")), "HOME");
+    let install = || status(&run(&["1.0"], Some(&home)));
     for code in [17, 23] {
         shim(&bin, "curl", &format!("exit {code}"));
-        evidence.forwarded("standard", "install", "command failure", run("1.0"), code);
+        evidence.forwarded("standard", "install", "command failure", install(), code);
     }
     shim(&bin, "curl", ":");
     shim(&bin, "shasum", "echo 123");
     shim(&bin, "minisign", "echo invalid");
-    evidence.exit("standard", "install", "validation failed", run("1.0"));
+    evidence.exit("standard", "install", "validation failed", install());
     shim(
         &bin,
         "minisign",
         r#"echo "oak tag=v1.0 file=$6 sha256=123""#,
     );
+    shim(&bin, "awk", "echo mismatch");
+    evidence.exit("standard", "install", "validation failed", install());
     shim(&bin, "awk", "echo 123");
+    for body in ["echo wrong-name", r#"case $1 in -tzf) echo oak;; esac"#] {
+        shim(&bin, "tar", body);
+        evidence.exit("standard", "install", "validation failed", install());
+    }
     shim(
         &bin,
         "tar",
         r#"case $1 in -tzf) echo oak;; -xOzf) echo installed;; esac"#,
     );
-    evidence.exit("standard", "install", "installed", run("1.0"));
+    evidence.exit("standard", "install", "installed", install());
     assert_eq!(
         fs::read(home.join(".local/bin/oak")).unwrap(),
         b"installed\n"
@@ -243,8 +297,20 @@ fn generated_pair() {
     assert_eq!(success.stdout, b"value\n");
     binary.exit("standard", "all", "success", status(&success));
     binary.exit("standard", "all", "error", status(&run(&["inspect"])));
-    let shell = installer(dir, &path.join("install.sh"));
+    let script = path.join("install.sh");
+    let shell = installer(dir, &script);
     registry.check(Some(&binary), Some(&shell)).unwrap();
+
+    let mut changed = fs::read_to_string(script).unwrap();
+    changed.push_str(
+        r#"
+echo "${https_proxy-}" > marker
+"#,
+    );
+    let error = registry
+        .check(Some(&binary), Some(&shell_reads(&changed)))
+        .unwrap_err();
+    assert!(error.contains("Installer") && error.contains("https_proxy"));
 }
 
 #[test]
@@ -277,4 +343,21 @@ fn extra_reads_are_visible_without_printing_values() {
     cli.exit("standard", "all", "error", 2);
     let error = registry.check(Some(&cli), Some(&shell)).unwrap_err();
     assert!(error.contains("Installer") && error.contains("UNDOCUMENTED"));
+}
+
+#[test]
+fn shell_reads_distinguish_inputs_from_locals_and_literals() {
+    let script = r#"
+# echo "$HOME"
+LOCAL=oak
+value="${https_proxy-}"
+echo "$LOCAL" "$value" '${LITERAL}' "\$ESCAPED" # $COMMENT
+echo "${MixedCase:-$fallback}" "${#length}"
+"#;
+    assert_eq!(
+        shell_reads(script).reads,
+        ["MixedCase", "fallback", "https_proxy", "length"]
+            .map(String::from)
+            .into()
+    );
 }

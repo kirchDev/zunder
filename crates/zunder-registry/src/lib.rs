@@ -79,9 +79,8 @@ pub struct Registry {
 }
 
 fn env_name(s: &str) -> bool {
-    s.starts_with(|c: char| c.is_ascii_uppercase() || c == '_')
-        && s.bytes()
-            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+    s.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
 fn field(text: &str) -> bool {
@@ -96,7 +95,7 @@ impl Registry {
         exits: &[Exit],
         links: &[(&'static str, &'static str)],
     ) -> Result<Self, String> {
-        if !env_name(prefix) || !field(tool) {
+        if !env_name(prefix) || prefix.bytes().any(|b| b.is_ascii_lowercase()) || !field(tool) {
             return Err("invalid product binary or environment prefix".into());
         }
         let mut registry = Self {
