@@ -20,7 +20,9 @@ forgemap, bumpthis and gitignore-sync each built the same infrastructure — arg
 
 ## 📦 Installation
 
-Nothing is published yet. The first release is planned as the `zunder` crate on crates.io, with the `zunder` developer CLI also on npm as `@kirchdev/zunder`.
+Use a checkout for now. Run the library example above or try the developer CLI with `cargo run --locked -p zunder-cli -- --help`. The private root package installs development tools and Git hooks.
+
+Neither the `zunder` library on crates.io nor the `@kirchdev/zunder` CLI on npm is available from this project yet. Both names are provisional. The [first GitHub release](docs/2.contributing/2.releases.md#first-release-criteria) waits for a usable packaged library. The CLI can ship later.
 
 ## 🚀 Quick start
 
@@ -43,7 +45,7 @@ The facade handles command registration, global flags and dispatch. For the rema
 - **🔌 MCP built in** — the protocol layer, scheduler, limits and cancellation, with each tool selecting its own MCP tools.
 - **🔄 Verified self-update** — install detection, signed downloads and a daily update notice.
 - **📦 Packaging generated** — npm launcher, `install.sh`, Homebrew formula, cargo-binstall metadata and a GitHub Action from one product descriptor.
-- **🛠️ A developer CLI** — `zunder new`, `sync`, `status` and `pack` create and keep tool repositories in step.
+- **🛠️ A developer CLI** — `zunder new`, `sync` and `status` create and keep tool repositories in step. `pack` is planned.
 
 ## 📚 Documentation
 
