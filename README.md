@@ -43,7 +43,7 @@ Keep the installed copy in `.agents/skills/zunder/` out of Git. Installing this 
 
 ## 🚀 Quick start
 
-Follow [First run](docs/3.getting-started/2.first-run.md) to inspect the demo's JSON output and wire `zunder::App` into a separate Cargo project. Use the [developer CLI](docs/1.concepts/1.architecture.md#create-and-maintain-a-tool) when you also want the repository scaffold and shared policy.
+Follow [First run](docs/3.getting-started/2.first-run.md) to run the demo, then [build your own CLI](docs/4.guides/1.build-a-cli.md) with `zunder::App`. Use the [developer CLI](docs/5.developer-cli/1.create-a-tool.md) when you also want the repository scaffold and shared policy.
 
 ## ✨ Features
 
@@ -52,7 +52,7 @@ Follow [First run](docs/3.getting-started/2.first-run.md) to inspect the demo's 
 - **⚙️ Configuration.** Discover and load settings in TOML, YAML or JSON, generate a JSON Schema and edit supported formats with formatting preserved.
 - **🔌 MCP.** Expose selected commands through the shared protocol layer, scheduler and cancellation support.
 - **🔄 Updates.** Detect install methods, show update notices and let eligible standalone installs replace their binary with a verified release.
-- **🛠️ Developer CLI.** Use `zunder new`, `sync` and `status` to scaffold and maintain a tool. Use `zunder pack` to [stage its signed release locally](docs/1.concepts/1.architecture.md#stage-a-signed-release) for distribution.
+- **🛠️ Developer CLI.** Use `zunder new`, `sync` and `status` to scaffold and maintain a tool. Use `zunder pack` to [stage its signed release locally](docs/5.developer-cli/4.pack-a-release.md) for distribution.
 
 ## 📚 Documentation
 
