@@ -1367,3 +1367,38 @@ mod updates {
         check(Ownership::Unmanaged, "interrupted");
     }
 }
+
+#[test]
+fn report_formats_are_fixed_but_custom_info_can_register_more() {
+    let build = release();
+    let report = || Info::new(&build).extension(|| -> Result<_, ()> { panic!("dispatched") });
+    let custom = || {
+        App::new("sample", "1.0.0", |_: Tool, _| panic!())
+            .builtin(zunder::Builtin::Info, |_, globals| {
+                Outcome::Success(globals.format.clone())
+            })
+            .format("info", "summary")
+    };
+    for args in [
+        ["sample", "info", "--format=summary"],
+        ["sample", "--format=summary", "info"],
+    ] {
+        let argv = args.map(String::from);
+        custom().check_args(&argv).unwrap();
+        assert_eq!(
+            capture(custom(), &args, 0),
+            ("summary".into(), String::new())
+        );
+        for app in [
+            sample(report()).format("info", "summary"),
+            App::new("sample", "1.0.0", |_: Tool, _| panic!())
+                .format("info", "summary")
+                .info(report()),
+        ] {
+            let error = app.check_args(&argv).unwrap_err();
+            assert!(error.contains("Unsupported command format"));
+            let (out, err) = capture(app, &args, 2);
+            assert!(out.is_empty() && err.contains("Unsupported command format"));
+        }
+    }
+}

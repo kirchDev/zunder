@@ -100,7 +100,14 @@ impl<'a, C: Subcommand> App<'a, C> {
 
     /// Allow an extra format on a canonical command path, such as `repo list`.
     pub fn format(mut self, command: &'static str, format: &'static str) -> Self {
-        self.formats.push((command, format));
+        if command != "info"
+            || !self
+                .builtins
+                .iter()
+                .any(|(_, handler)| matches!(handler, BuiltinHandler::OfflineInfo(_)))
+        {
+            self.formats.push((command, format));
+        }
         self
     }
 
@@ -129,6 +136,8 @@ impl<'a, C: Subcommand> App<'a, C> {
 
     /// Register the offline report in place of a custom Builtin::Info handler.
     pub fn info(mut self, info: Info<'a>) -> Self {
+        // The report renders only human and JSON, regardless of registration order.
+        self.formats.retain(|(command, _)| *command != "info");
         self.command = self.command.subcommand(info.command());
         self.builtins
             .push(("info", BuiltinHandler::OfflineInfo(info)));
