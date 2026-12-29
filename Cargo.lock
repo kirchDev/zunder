@@ -1675,6 +1675,7 @@ dependencies = [
  "flate2",
  "minisign",
  "rustix",
+ "serde",
  "serde_json",
  "sha2",
  "tar",

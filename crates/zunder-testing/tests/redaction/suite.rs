@@ -6,10 +6,30 @@ fn document(bytes: &[u8]) -> Value {
     serde_json::from_slice(bytes).unwrap_or_else(|_| panic!("invalid JSON capture"))
 }
 
-fn check_reply(bytes: &[u8], expected: &Value) {
-    let reply = document(bytes);
-    assert!(reply["jsonrpc"] == "2.0" && reply["id"] == 37 && reply.get("error").is_none());
-    let result = &reply["result"];
+// Deserialize the envelope directly so duplicate IDs cannot overwrite each other.
+#[derive(serde::Deserialize)]
+struct Reply {
+    jsonrpc: String,
+    id: u64,
+    result: Value,
+    #[serde(flatten)]
+    extra: serde_json::Map<String, Value>,
+}
+
+fn reply(frame: &[u8], shutdown: &[u8]) -> Option<Value> {
+    let line = frame.strip_suffix(b"\n")?;
+    if !shutdown.is_empty() || line.contains(&b'\n') {
+        return None;
+    }
+    let reply: Reply = serde_json::from_slice(line).ok()?;
+    if reply.jsonrpc != "2.0" || reply.id != 37 || reply.extra.contains_key("error") {
+        return None;
+    }
+    Some(reply.result)
+}
+
+fn check_reply(frame: &[u8], shutdown: &[u8], expected: &Value) {
+    let result = reply(frame, shutdown).expect("invalid MCP reply");
     assert!(result["isError"] == true && result["_meta"]["exitCode"] == 2);
     assert!(result["resultType"] == "complete");
     assert!(&result["structuredContent"] == expected);
@@ -20,9 +40,27 @@ fn check_reply(bytes: &[u8], expected: &Value) {
     assert!(&document(item["text"].as_str().unwrap().as_bytes()) == expected);
 }
 
+fn reply_controls() {
+    let valid = b"{\"jsonrpc\":\"2.0\",\"id\":37,\"result\":{},\"extra\":true}\n";
+    assert!(reply(valid, b"").is_some());
+    assert!(reply(b"{\n", &valid[1..]).is_none());
+    assert!(reply(valid, b"\n").is_none());
+    assert!(reply(valid, valid).is_none());
+    assert!(reply(valid.trim_ascii_end(), b"").is_none());
+    for id in ["36", "37", "null", r#""37""#] {
+        let duplicate = [format!("{{\"id\":{id},").as_bytes(), &valid[1..]].concat();
+        assert!(reply(&duplicate, b"").is_none());
+    }
+    for id in ["36", "null", r#""37""#, "37.0"] {
+        let wrong = format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"result\":{{}}}}\n");
+        assert!(reply(wrong.as_bytes(), b"").is_none());
+    }
+}
+
 pub fn run(case: &'static str) {
     verify(case, None).unwrap();
     if case == "mcp" {
+        reply_controls();
         for channel in ["child.stderr", "child.stdout", "hook.stdout", "hook.stderr"] {
             assert_eq!(verify(case, Some(channel)), Err((case, channel, "token")));
         }
@@ -69,8 +107,7 @@ fn verify(case: &'static str, inject: Option<&str>) -> Result<(), Leak> {
             _ => unreachable!(),
         });
     let mut session = Session::spawn(&mut cmd, Duration::from_secs(10)).unwrap();
-    let mut stdout = Vec::new();
-    if case == "mcp" {
+    let frame = if case == "mcp" {
         let request = json!({"jsonrpc":"2.0","id":37,"method":"tools/call","params":{
             "name":"inspect","arguments":{},"_meta":{
                 "io.modelcontextprotocol/protocolVersion":"2026-07-28",
@@ -78,10 +115,11 @@ fn verify(case: &'static str, inject: Option<&str>) -> Result<(), Leak> {
             }
         }});
         session.send(format!("{request}\n").as_bytes()).unwrap();
-        stdout = session.line().unwrap();
-    }
+        session.line().unwrap()
+    } else {
+        Vec::new()
+    };
     let output = session.finish().unwrap();
-    stdout.extend(output.stdout);
     let scan = |channel, bytes: &[u8]| -> Result<(), Leak> {
         scan::check(case, channel, bytes, &markers)?;
         for (marker, label) in markers.iter().zip(scan::LABELS) {
@@ -96,14 +134,12 @@ fn verify(case: &'static str, inject: Option<&str>) -> Result<(), Leak> {
         }
         Ok(())
     };
-    scan(
-        if case == "mcp" {
-            "transcript"
-        } else {
-            "stdout"
-        },
-        &stdout,
-    )?;
+    if case == "mcp" {
+        scan("transcript", &frame)?;
+        scan("shutdown", &output.stdout)?;
+    } else {
+        scan("stdout", &output.stdout)?;
+    }
     scan("stderr", &output.stderr)?;
     let read = |channel| -> Result<Vec<u8>, Leak> {
         let bytes =
@@ -143,9 +179,9 @@ fn verify(case: &'static str, inject: Option<&str>) -> Result<(), Leak> {
     assert!(child_err == logs.as_bytes());
     if case == "mcp" {
         assert!(output.status == 0 && output.stderr.is_empty());
-        check_reply(&stdout, &failure);
+        check_reply(&frame, &output.stdout, &failure);
     } else {
-        assert!(output.status == 2 && stdout == child_out && output.stderr == child_err);
+        assert!(output.status == 2 && output.stdout == child_out && output.stderr == child_err);
     }
     Ok(())
 }
