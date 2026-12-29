@@ -43,6 +43,8 @@ struct Settings {
     token: String,
     hosts: BTreeMap<String, String>,
     server: Option<Server>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sparse: Option<Server>,
 }
 
 #[derive(Default, serde::Deserialize, serde::Serialize)]
@@ -59,8 +61,8 @@ impl Config for Settings {
     const XDG_DIR: &'static str = "sample";
     type Trust = bool;
     fn trust(&self, source: Source, file: Option<&Path>, key: &[String]) -> bool {
-        if key.first().is_some_and(|name| name == "server") {
-            return key == ["server", "threads"] && source == Source::Default && file.is_none();
+        if matches!(key.first().map(String::as_str), Some("server" | "sparse")) {
+            return key[1..] == ["threads"] && source == Source::Default && file.is_none();
         }
         source == Source::Default || key == ["hosts"]
     }
@@ -193,6 +195,61 @@ fn explicit_null_keeps_the_file_source_only_for_the_parent() {
 }
 
 #[test]
+fn skipped_section_preserves_parent_and_child_provenance_independently() {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Settings>::new(dir.path());
+    let build = release();
+    let app = || {
+        sample(Info::new(&build).config(
+            Loader::<Settings>::new(dir.path()),
+            &[&["sparse"], &["sparse", "threads"]],
+            |trusted| if *trusted { "trusted" } else { "untrusted" },
+        ))
+    };
+    let check = |file: Option<&str>, parent: &str, child: &str, trust: &str| {
+        let mut args = vec!["sample", "info", "-vv"];
+        if let Some(name) = file {
+            args.extend(["--config", name]);
+        }
+        let (human, err) = capture(app(), &args, 0);
+        assert!(err.is_empty());
+        assert!(human.contains(&format!(
+            "sparse: {parent} (untrusted)\nsparse.threads: {child} ({trust})\n"
+        )));
+        args.push("--json");
+        let (out, err) = capture(app(), &args, 0);
+        assert!(err.is_empty());
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            doc["data"]["config"],
+            json!({"keys":[
+                {"key":"sparse","source":parent,"trust":"untrusted"},
+                {"key":"sparse.threads","source":child,"trust":trust}
+            ],"omitted":true})
+        );
+    };
+    check(None, "default", "default", "trusted");
+    let starter = loader.init(None).unwrap();
+    let validated = loader.validate(Some(&starter)).unwrap();
+    assert!(validated.value.sparse.is_none());
+    check(Some("sample.toml"), "default", "default", "trusted");
+
+    for (name, text) in [
+        ("PRIVATE.json", r#"{"sparse":null}"#),
+        ("PRIVATE.yaml", "sparse: null"),
+        ("PRIVATE.yaml", "sparse:"),
+        ("PRIVATE.toml", "[sparse]\nPRIVATE_PROFILE = 'PRIVATE'"),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, text).unwrap();
+        check(Some(name), "flag", "default", "trusted");
+        assert_eq!(fs::read_to_string(path).unwrap(), text);
+    }
+    fs::write(dir.path().join("PRIVATE.toml"), "[sparse]\nthreads = 0").unwrap();
+    check(Some("PRIVATE.toml"), "flag", "flag", "untrusted");
+}
+
+#[test]
 fn unknown_schema_paths_still_fail() {
     let dir = tempfile::tempdir().unwrap();
     let build = release();
@@ -207,6 +264,9 @@ fn unknown_schema_paths_still_fail() {
     };
     check(&[&["unknown", "threads"]]);
     check(&[&["jobs", "threads"]]);
+    check(&[&["server", "unknown"]]);
+    check(&[&["sparse", "unknown"]]);
+    check(&[&["hosts", "unknown"]]);
 }
 
 #[test]

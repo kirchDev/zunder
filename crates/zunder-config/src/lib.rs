@@ -2,7 +2,8 @@
 
 #![forbid(unsafe_code)]
 
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
+use serde::de::{DeserializeOwned, Deserializer, IntoDeserializer, Visitor, value};
 use serde_value::Value;
 use std::collections::BTreeMap;
 use std::fs;
@@ -78,17 +79,6 @@ impl<C: Config> Loaded<C> {
         let container = match value {
             Value::Option(Some(inner)) | Value::Newtype(inner) => {
                 return self.record(inner, raw, path, source, file, parents);
-            }
-            Value::Option(None) if matches!(raw, None | Some(Value::Unit)) => {
-                // JSON and YAML nulls supply the parent but no children.
-                // Keep the raw input for the parent's own origin below.
-                for key in parents {
-                    if key.len() > path.len() && path.as_slice() == &key[..path.len()] {
-                        let child = key.iter().map(|s| s.to_string()).collect();
-                        self.record_origin(child, Source::Default, None);
-                    }
-                }
-                false
             }
             Value::Map(map) if !map.is_empty() => {
                 for (key, child) in map {
@@ -211,7 +201,8 @@ impl<C: Config> Loader<C> {
 
     /// Also assess the selected containers themselves. A map's source and trust
     /// cannot be inferred from its children, which can include defaults.
-    /// Declared paths beneath an omitted or null option get their own default trust.
+    /// For omitted values, use Serde's static struct fields to distinguish
+    /// declared defaults from unknown paths, even under a null section.
     pub fn load_with_parents(
         &self,
         flag: Option<&Path>,
@@ -307,7 +298,94 @@ fn decode<C: Config>(
             parents,
         )
         .map_err(|_| error())?;
+    // A skip_serializing_if field or a child of None can be missing from
+    // the serialized value. Only recover paths declared by the input type.
+    for &key in parents {
+        if loaded.origin(key).is_some() || !declared::<C>(key) {
+            continue;
+        }
+        let supplied = key.iter().try_fold(&raw, |input, name| match input {
+            Value::Map(fields) => fields.get(&Value::String(name.to_string())),
+            _ => None,
+        });
+        let path = key.iter().map(|name| name.to_string()).collect();
+        if supplied.is_some() {
+            loaded.record_origin(path, source, file);
+        } else {
+            loaded.record_origin(path, Source::Default, None);
+        }
+    }
     Ok(loaded)
+}
+
+// Follow a single path through Serde's static struct field lists. Stop
+// before constructing a value, including at a dynamic map or unknown name.
+fn declared<C: Config>(path: &[&str]) -> bool {
+    let mut found = false;
+    let _ = C::deserialize(FieldPath {
+        path,
+        found: &mut found,
+    });
+    found
+}
+
+struct FieldPath<'a> {
+    path: &'a [&'a str],
+    found: &'a mut bool,
+}
+
+impl<'de> IntoDeserializer<'de, value::Error> for FieldPath<'_> {
+    type Deserializer = Self;
+    fn into_deserializer(self) -> Self {
+        self
+    }
+}
+
+impl<'de> Deserializer<'de> for FieldPath<'_> {
+    type Error = value::Error;
+
+    fn deserialize_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        fields: &'static [&'static str],
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        if let Some((&name, rest)) = self.path.split_first()
+            && fields.contains(&name)
+        {
+            if !rest.is_empty() {
+                let child = FieldPath {
+                    path: rest,
+                    found: self.found,
+                };
+                return visitor
+                    .visit_map(value::MapDeserializer::new(std::iter::once((name, child))));
+            }
+            *self.found = true;
+        }
+        self.deserialize_any(visitor)
+    }
+
+    fn deserialize_option<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, Self::Error> {
+        visitor.visit_some(self)
+    }
+
+    fn deserialize_newtype_struct<V: Visitor<'de>>(
+        self,
+        _: &'static str,
+        visitor: V,
+    ) -> Result<V::Value, Self::Error> {
+        visitor.visit_newtype_struct(self)
+    }
+
+    fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
+        Err(serde::de::Error::custom("end of field path"))
+    }
+
+    serde::forward_to_deserialize_any! {
+        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string
+        bytes byte_buf unit unit_struct seq tuple tuple_struct map enum identifier ignored_any
+    }
 }
 
 fn missing() -> Diagnostic {
