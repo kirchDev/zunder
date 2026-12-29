@@ -89,7 +89,6 @@ fn valid(entry: &Entry) -> bool {
                 | ".zunder/site/duxt.build.ts"
                 | ".zunder/site/nuxt.config.ts"
                 | ".zunder/site/package.json"
-                | ".zunder/site/patches/node-pre-gyp-2.0.3.patch"
                 | ".zunder/site/pnpm-lock.yaml"
                 | ".zunder/site/pnpm-workspace.yaml"
                 | ".zunder/site/.gitignore"
