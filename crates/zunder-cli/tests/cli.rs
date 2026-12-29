@@ -129,6 +129,56 @@ fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>, u32)> {
 }
 
 #[test]
+fn sync_groups_zunder_updates_without_overwriting_local_jobs() {
+    use sha2::{Digest, Sha256};
+
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let policy = path.join(".github/dependabot.yml");
+    let generated = fs::read_to_string(&policy).unwrap();
+    let header = "version: 2\nupdates:\n";
+    let section = generated.strip_prefix(header).unwrap();
+    let template = include_str!("../templates/dependabot.yml.in");
+    assert_eq!(
+        section,
+        format!("# zunder:begin cargo\n{template}# zunder:end cargo\n")
+    );
+
+    // Simulate a managed section from before grouping, between local jobs.
+    let old = section.replace("      zunder:\n        patterns: ['zunder*']\n", "");
+    assert_ne!(old, section);
+    let npm = "  - package-ecosystem: npm\n    directory: /\n    schedule: {interval: daily}\n";
+    let actions = "  - package-ecosystem: github-actions\n    directory: /\n    schedule: {interval: monthly}\n";
+    fs::write(&policy, format!("{header}{npm}{old}{actions}")).unwrap();
+    let state = path.join(".zunder/state.json");
+    let mut baseline: serde_json::Value =
+        serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let digest: String = Sha256::digest(old.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    baseline["checksums"][".github/dependabot.yml#cargo"] = json!(digest);
+    fs::write(&state, baseline.to_string()).unwrap();
+
+    assert!(run(&path, &["sync"], 0).contains("change .github/dependabot.yml#cargo"));
+    assert_eq!(
+        fs::read_to_string(&policy).unwrap(),
+        format!("{header}{npm}{section}{actions}")
+    );
+    let synced = snapshot(&path);
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), synced);
+
+    edit(&policy, "zunder*", "zunder-term");
+    let edited = snapshot(&path);
+    for command in ["status", "sync"] {
+        assert!(run(&path, &[command], 1).contains("conflict .github/dependabot.yml#cargo"));
+        assert_eq!(snapshot(&path), edited);
+    }
+}
+
+#[test]
 fn sync_manages_cargo_deny_policy() {
     let tmp = tempdir().unwrap();
     let path = tmp.path().join("demo");
