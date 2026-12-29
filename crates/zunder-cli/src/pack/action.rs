@@ -66,9 +66,22 @@ runs:
             } else {
                 ""
             };
+            let runner = if gis {
+                r#"        case "$RUNNER_OS:$RUNNER_ARCH" in
+          Linux:X64) export _ZUNDER_GIS_PLATFORM=Linux:x86_64 ;;
+          Linux:ARM64) export _ZUNDER_GIS_PLATFORM=Linux:aarch64 ;;
+          macOS:X64) export _ZUNDER_GIS_PLATFORM=Darwin:x86_64 ;;
+          macOS:ARM64) export _ZUNDER_GIS_PLATFORM=Darwin:arm64 ;;
+          *) echo "Unsupported runner $RUNNER_OS/$RUNNER_ARCH" >&2; exit 1 ;;
+        esac
+"#
+            } else {
+                ""
+            };
             let steps = include_str!("../../templates/action-install.yml.in")
                 .replace("@bin@", &p.bin)
-                .replace("@token@", token);
+                .replace("@token@", token)
+                .replace("@runner@", runner);
             section(&template, &steps)?
         };
         stage.write("action.yml", action, 0o644)

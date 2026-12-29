@@ -761,6 +761,60 @@ fn action_step(root: &Path) -> Command {
     cmd
 }
 
+fn action_steps(text: &str) -> Vec<String> {
+    text
+        .split("      run: |\n")
+        .skip(1)
+        .map(|part| {
+            part.lines()
+                .take_while(|line| line.starts_with("        "))
+                .map(|l| &l[8..])
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect()
+}
+
+fn gis_action(root: &Path, version: &str, os: &str, arch: &str) -> Command {
+    let text = fs::read_to_string(root.join("out/action.yml")).unwrap();
+    let mut cmd = action_step(root);
+    cmd.env("VERSION", version)
+        .env("RUNNER_OS", os)
+        .env("RUNNER_ARCH", arch)
+        .args(["-ec", &action_steps(&text)[0]]);
+    cmd
+}
+
+#[test]
+fn gitignore_sync_action_uses_the_runner_target() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    product_release(root, "gitignore-sync", "1.2.3", "#!/bin/sh\necho 1.2.3\n");
+    verifier(root);
+    let requests = root.join("requests");
+    for (os, arch, target) in [
+        ("Linux", "ARM64", "aarch64-unknown-linux-musl"),
+        ("Linux", "X64", "x86_64-unknown-linux-musl"),
+        ("macOS", "X64", "x86_64-apple-darwin"),
+        ("macOS", "ARM64", "aarch64-apple-darwin"),
+    ] {
+        let host = if os == "Linux" { "Darwin" } else { "Linux" };
+        tool(
+            &root.join("uname"),
+            &format!("case $1 in -s) echo {host} ;; -m) echo x86_64 ;; esac"),
+        );
+        run(&mut gis_action(root, "1.2.3", os, arch));
+        let urls = fs::read_to_string(&requests).unwrap();
+        let asset = format!("/gitignore-sync-{target}.tar.gz");
+        assert!(urls.lines().any(|url| url.ends_with(&asset)), "{urls}");
+        fs::remove_file(&requests).unwrap();
+    }
+    for (os, arch) in [("Windows", "X64"), ("Linux", "X86")] {
+        let out = gis_action(root, "latest", os, arch).output().unwrap();
+        assert!(!out.status.success() && !requests.exists(), "{out:?}");
+    }
+}
+
 fn bumpthis_action(root: &Path, tag: &str) -> Command {
     let mut cmd = action_step(root);
     cmd.env("RUNNER_OS", "Linux")
@@ -1038,19 +1092,13 @@ test "$1 $2" = "check --" && test "$3" = "my repo"
                 Some(17)
             );
         } else {
-            let steps: Vec<String> = text
-                .split("      run: |\n")
-                .skip(1)
-                .map(|part| {
-                    part.lines()
-                        .take_while(|line| line.starts_with("        "))
-                        .map(|l| &l[8..])
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                })
-                .collect();
+            let steps = action_steps(&text);
             assert!(text.contains("default: latest"));
-            run(step().env("VERSION", "latest").args(["-ec", &steps[0]]));
+            run(step()
+                .env("RUNNER_OS", "Linux")
+                .env("RUNNER_ARCH", "X64")
+                .env("VERSION", "latest")
+                .args(["-ec", &steps[0]]));
             let requests = fs::read_to_string(root.join("requests")).unwrap();
             assert_eq!(requests.matches("/releases/latest").count(), 1);
             assert!(
