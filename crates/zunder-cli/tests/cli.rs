@@ -252,7 +252,7 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "32ce6b4d44be6ea23cb879f785ba61d4826daf17");
+    assert_eq!(meta["revision"], "81e0e1a1ba03d3b03f8b9bf21ce4f1ab8f29f89d");
     assert_eq!(
         meta["scaffold"],
         "bca7a5873dd084bf0eddf66333682ecac17e87f739ac21ef68ddea14813f6bab"

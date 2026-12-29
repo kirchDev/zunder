@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+fail() { echo "bumpthis action: $*" >&2; exit 1; }
+
+# zunder:begin install
+# zunder:end install
+
+if [[ -n ${GITHUB_OUTPUT:-} ]]; then provider=github; path_file=$GITHUB_PATH
+elif [[ -n ${FORGEJO_OUTPUT:-} ]]; then provider=forgejo; path_file=$FORGEJO_PATH
+else provider=gitea; path_file=$GITEA_PATH
+fi
+if [[ -n ${BUMPTHIS_BINARY_PATH:-} ]]; then
+  [[ -z ${BUMPTHIS_VERSION:-} ]] || fail 'choose binary-path or version'
+  binary=$(realpath -- "$BUMPTHIS_BINARY_PATH")
+else
+  directory=$(mktemp -d "$RUNNER_TEMP/bumpthis-XXXXXXXX")
+  install_release "$directory"
+  printf '%s\n' "$directory" >> "$path_file"
+  binary=$directory/bumpthis
+fi
+schema=()
+if [[ -z ${BUMPTHIS_BINARY_PATH:-} ]]; then
+  help=$("$binary" --help)
+  if [[ $help == *--output-schema* ]]; then schema=(--output-schema v1); fi
+fi
+exec "$binary" "${schema[@]}" ci-run "$provider" -- "$BUMPTHIS_COMMAND"

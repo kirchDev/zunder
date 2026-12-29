@@ -1,0 +1,6 @@
+install_release() {
+  local root=${GITHUB_ACTION_PATH:-${FORGEJO_ACTION_PATH:-$GITEA_ACTION_PATH}}
+  [[ $BUMPTHIS_VERSION =~ ^(bumpthis-)?v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "expected an exact CLI release tag"
+  [[ -z ${BUMPTHIS_ASSET_BASE_URL:-} || $BUMPTHIS_ASSET_BASE_URL =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[^?#[:space:]]*)?$ ]] || fail "invalid HTTPS asset-base-url"
+  sh "$root/install.sh" --version "$BUMPTHIS_VERSION" --dir "$1"
+}

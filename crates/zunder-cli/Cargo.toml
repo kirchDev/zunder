@@ -25,5 +25,7 @@ zunder-update = { path = "../zunder-update" }
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
 minisign = "0.11"
 zunder-testing = { path = "../zunder-testing" }

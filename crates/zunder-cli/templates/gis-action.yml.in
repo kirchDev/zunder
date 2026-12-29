@@ -1,0 +1,33 @@
+name: gitignore-sync
+description: Check the repository gitignore
+inputs:
+  directory:
+    description: Repository directory
+    default: '.'
+  version:
+    description: Release version
+    default: latest
+  token:
+    description: Token for release provenance
+    default: ${{ github.token }}
+outputs:
+  status:
+    description: in-sync or drifted
+    value: ${{ steps.check.outputs.status }}
+runs:
+  using: composite
+  steps:
+# zunder:begin install
+# zunder:end install
+    - id: check
+      shell: bash
+      env:
+        GIS_BIN: ${{ steps.install.outputs.bin }}
+        GIS_DIR: ${{ inputs.directory }}
+      run: |
+        if "$GIS_BIN" check -- "$GIS_DIR"; then
+          echo status=in-sync >> "$GITHUB_OUTPUT"
+        else
+          echo status=drifted >> "$GITHUB_OUTPUT"
+          exit 1
+        fi
