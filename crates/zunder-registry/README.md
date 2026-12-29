@@ -70,9 +70,12 @@ fresh processes. Neither CLI currently selects a palette.
 
 The shell probe checks expansions after template substitution. It follows
 nested calls and command substitutions, including branches a local install
-may skip. Standalone assignments persist. Assignments on a command such as
-`GH_TOKEN= curl` last only for that command. Text in comments and single
-quotes cannot invoke functions. A quoted trap action runs as shell code.
+may skip. After a branch, a variable counts as local only if every path
+that continues past the branch sets it. For example, a fixed-version
+install skips the assignment to `response` in the latest-release lookup.
+Assignments on a command such as `GH_TOKEN= curl` last only for that command.
+Comments and single-quoted arguments cannot invoke functions. A quoted
+trap action runs as shell code.
 The probe covers the generator's syntax. Extend it before introducing a
 new form. Recursive functions and dynamic evaluation fail the check.
 
@@ -86,8 +89,18 @@ case with a payload matching the product's version output.
 
 Once the temporary directory exists and the signal handlers are installed,
 the installer exits 1 on INT, HUP or TERM and cleans up the directory. Test
-each signal inside an isolated copy of the script. Check that changing just
-the trap, signature or executable-version status breaks parity.
+each signal inside an isolated copy of the script. Change one status at
+a time to check that a second failure with the original code cannot hide
+drift. Cover the tag, destination, signature, empty extraction, reported
+version and signal checks separately.
+
+Use distinct command failures to check which statuses the installer
+forwards. For example, preserve both archive listings while failing only
+extraction. A successful extraction that writes no bytes must fail
+validation with exit code 1. For historical releases, use a temporary
+search path and local doubles for missing tools, rejected attestations
+and rejected provenance. These probes test how the installer handles
+verifier outcomes. They do not authenticate historical release files.
 
 An empty attached version (`--version=`) fails validation. An empty attached
 directory (`--dir=`) also fails with 1 after selecting a listed release.

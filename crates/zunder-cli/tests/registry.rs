@@ -187,6 +187,214 @@ exit 39"#,
 
 const INSTALL_FAILURE: &str = "validation failed (including --dir= for a listed release and --version=) or interruption handled by the INT, HUP or TERM trap";
 
+fn install_command(shell: &str, file: &Path, bin: &Path, name: &str, tag: &str) -> Command {
+    let mut sh = Command::new(shell);
+    sh.arg0("sh")
+        .arg(file)
+        .current_dir(bin.parent().unwrap())
+        .env_clear()
+        .env(
+            "FIXTURES",
+            file.parent().unwrap().parent().unwrap().join("assets"),
+        )
+        .env(
+            "EXPECTED_API",
+            format!("https://api.github.com/repos/kirchDev/{name}/releases/latest"),
+        )
+        .env("EXPECTED_TAG", tag)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+    sh
+}
+
+fn local_downloads(bin: &Path) {
+    shim(
+        bin,
+        "curl",
+        r#"
+test -z "$GH_TOKEN" && test -z "$GITHUB_TOKEN"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        https://*) url=$1 ;;
+        -o) shift; output=$1 ;;
+    esac
+    shift
+done
+if [ "$url" = "$EXPECTED_API" ]; then
+    printf '{"tag_name":"%s"}\n' "$EXPECTED_TAG"
+else
+    case "$output" in
+        *.intoto.json|*.sigstore.json) echo fixture > "$output" ;;
+        *) cp "$FIXTURES/$output" "$output" ;;
+    esac
+fi"#,
+    );
+}
+
+// No host verifier can satisfy a missing-tool check. For the historical
+// profiles, stop at the simulated verification failure, before extraction.
+fn verifier_failures(
+    script: &Path,
+    shell: &str,
+    name: &str,
+    version: &str,
+    evidence: &mut Evidence,
+) {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    let bin = dir.join("tools");
+    fs::create_dir(&bin).unwrap();
+    shim(
+        &bin,
+        "uname",
+        r#"case $1 in -s) echo Linux;; -m) echo x86_64;; esac"#,
+    );
+    let probe = |release: &str| {
+        install_command(shell, script, &bin, name, "unused")
+            .arg(release)
+            .env("HOME", dir)
+            .env("PATH", &bin)
+            .output()
+            .unwrap()
+    };
+    let mut invalid = |version: &str, message: &str| {
+        let out = probe(version);
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains(message),
+            "{out:?}"
+        );
+        evidence.exit("standard", "install", INSTALL_FAILURE, status(&out));
+    };
+    invalid(version, "minisign required");
+    if !matches!(name, "gitignore-sync" | "bumpthis") {
+        return;
+    }
+    for tool in ["mkdir", "perl", "mktemp", "rm", "awk", "cp"] {
+        shim(
+            &bin,
+            tool,
+            &format!(r#"PATH=/usr/bin:/bin exec {tool} "$@""#),
+        );
+    }
+    shim(
+        &bin,
+        "sha256sum",
+        "PATH=/usr/bin:/bin\nif command -v sha256sum >/dev/null; then exec sha256sum; else exec shasum -a 256; fi",
+    );
+    local_downloads(&bin);
+    if name == "gitignore-sync" {
+        let release = "0.13.0";
+        invalid(release, "gh required");
+        for bad in ["invalid", "abc"] {
+            shim(&bin, "gh", &format!("echo {bad}"));
+            invalid(release, "invalid commit");
+        }
+        let verify = |body: &str| {
+            shim(
+                &bin,
+                "gh",
+                &format!(r#"case "$1" in api) printf '%040d\n' 0 ;; attestation) {body} ;; esac"#),
+            );
+        };
+        verify("echo 0");
+        invalid(release, "wrong attestation");
+        verify("exit 44");
+        evidence.forwarded(
+            "standard",
+            "install",
+            "command failure",
+            status(&probe(release)),
+            44,
+        );
+        shim(&bin, "gh", "exit 45");
+        evidence.forwarded(
+            "standard",
+            "install",
+            "command failure",
+            status(&probe(release)),
+            45,
+        );
+    } else {
+        let release = "0.12.0";
+        invalid(release, "cosign and jq required");
+        shim(&bin, "cosign", "exit 0");
+        invalid(release, "cosign and jq required");
+        shim(&bin, "jq", "exit 1");
+        invalid(release, "wrong provenance");
+        shim(&bin, "cosign", "exit 46");
+        evidence.forwarded(
+            "standard",
+            "install",
+            "command failure",
+            status(&probe(release)),
+            46,
+        );
+    }
+    assert!(!dir.join(".local/bin").join(name).exists());
+}
+
+// Intercept only extraction. Both listings still inspect the signed archive.
+fn extraction(bin: &Path, body: &str) {
+    shim(
+        bin,
+        "tar",
+        &format!(
+            r#"
+case "$1" in
+    -xOzf) {body} ;;
+    *) PATH=/usr/bin:/bin exec tar "$@" ;;
+esac"#
+        ),
+    );
+}
+
+fn command_failures(bin: &Path, exact: impl Fn() -> std::process::Output, evidence: &mut Evidence) {
+    let mut forward = |code| {
+        let output = exact();
+        assert!(output.stdout.is_empty(), "{output:?}");
+        evidence.forwarded(
+            "standard",
+            "install",
+            "command failure",
+            status(&output),
+            code,
+        );
+    };
+    for (name, code) in [
+        ("mkdir", 31),
+        ("mktemp", 32),
+        ("sha256sum", 33),
+        ("awk", 34),
+        ("chmod", 35),
+    ] {
+        shim(bin, name, &format!("exit {code}"));
+        forward(code);
+        fs::remove_file(bin.join(name)).unwrap();
+    }
+    for (arg, code) in [("-MFile::Basename", 36), ("-MFcntl=*", 37)] {
+        shim(
+            bin,
+            "perl",
+            &format!(
+                r#"case "$1" in {arg}) exit {code} ;; *) PATH=/usr/bin:/bin exec perl "$@" ;; esac"#
+            ),
+        );
+        forward(code);
+        fs::remove_file(bin.join("perl")).unwrap();
+    }
+    extraction(bin, "exit 42");
+    forward(42);
+    extraction(bin, r#"printf '%s\n' '#!/bin/sh' 'exit 43'"#);
+    forward(43);
+    extraction(bin, "exit 0");
+    let empty = exact();
+    assert!(
+        empty.stdout.is_empty() && empty.stderr.is_empty(),
+        "{empty:?}"
+    );
+    evidence.exit("standard", "install", INSTALL_FAILURE, status(&empty));
+    fs::remove_file(bin.join("tar")).unwrap();
+}
+
 fn installer(
     script: &Path,
     shell: &str,
@@ -207,22 +415,8 @@ fn installer(
     fs::create_dir(&home).unwrap();
     let release = script.parent().unwrap().parent().unwrap();
     let invoke = |file: &Path, args: &[&str], destination: Option<&Path>| {
-        let mut sh = Command::new(shell);
-        sh.arg0("sh")
-            .arg(file)
-            .args(args)
-            .current_dir(dir)
-            .env_clear()
-            .env(
-                "FIXTURES",
-                file.parent().unwrap().parent().unwrap().join("assets"),
-            )
-            .env(
-                "EXPECTED_API",
-                format!("https://api.github.com/repos/kirchDev/{name}/releases/latest"),
-            )
-            .env("EXPECTED_TAG", tag)
-            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
+        let mut sh = install_command(shell, file, &bin, name, tag);
+        sh.args(args);
         if let Some(value) = destination {
             sh.env("HOME", value);
         }
@@ -239,6 +433,7 @@ fn installer(
     shim(&bin, "uname", "echo unsupported");
     fs::copy(release.join("minisign"), bin.join("minisign")).unwrap();
     product_requests(script, shell, dir, name, &mut evidence);
+    verifier_failures(script, shell, name, version, &mut evidence);
     shim(&bin, "curl", "exit 99");
     let mut invalid = |args: &[&str], message: &str| {
         let output = run(args, Some(&home));
@@ -259,6 +454,16 @@ fn installer(
     invalid(&["--bad"], "unknown option");
     invalid(&["--dir=", version], "missing directory");
     invalid(&["--version="], "unlisted release");
+    invalid(
+        &["--dir", "node_modules/bin", version],
+        "package-managed directory",
+    );
+    shim(
+        &bin,
+        "curl",
+        r#"printf '%s\n' '{"tag_name":"other-1.2.3"}'"#,
+    );
+    invalid(&[], "wrong latest tag");
     let mut missing = |args: &[&str], destination: Option<&Path>, message: &str| {
         let output = run(args, destination);
         assert!(String::from_utf8_lossy(&output.stderr).contains(message));
@@ -310,22 +515,24 @@ fn installer(
             );
         }
     }
-    shim(
-        &bin,
-        "curl",
-        r#"
-while [ $# -gt 0 ]; do
-    case "$1" in
-        https://*) url=$1 ;;
-        -o) shift; output=$1 ;;
-    esac
-    shift
-done
-if [ "$url" = "$EXPECTED_API" ]; then
-    printf '{"tag_name":"%s"}\n' "$EXPECTED_TAG"
-else
-    cp "$FIXTURES/$output" "$output"
-fi"#,
+    local_downloads(&bin);
+    shim(&bin, "perl", "exit 40");
+    evidence.forwarded(
+        "standard",
+        "install",
+        "command failure",
+        status(&run(&[], Some(&home))),
+        40,
+    );
+    fs::remove_file(bin.join("perl")).unwrap();
+    command_failures(&bin, exact, &mut evidence);
+    shim(&bin, "minisign", "exit 41");
+    evidence.forwarded(
+        "standard",
+        "install",
+        "command failure",
+        status(&exact()),
+        41,
     );
     shim(&bin, "minisign", "echo wrong-identity");
     let mismatch = exact();
@@ -354,14 +561,9 @@ fi"#,
     fs::remove_file(bin.join("awk")).unwrap();
     // Force only the executable check to fail, keeping both signed
     // downloads, the digest and the archive listings on the success path.
-    shim(
+    extraction(
         &bin,
-        "tar",
-        r#"
-case "$1" in
-    -xOzf) printf '%s\n' '#!/bin/sh' 'echo unexpected-version' ;;
-    *) PATH=/usr/bin:/bin exec tar "$@" ;;
-esac"#,
+        r#"printf '%s\n' '#!/bin/sh' 'echo unexpected-version'"#,
     );
     let mut version_failure = |out: std::process::Output| {
         assert_eq!(
@@ -682,6 +884,20 @@ fn check_pair(name: &str) {
                     r#"{ echo "wrong executable version" >&2; exit 9; }"#,
                 ),
                 ("trap 'exit 1' INT HUP TERM", "trap 'exit 9' INT HUP TERM"),
+                ("test -s executable", "test -s executable || exit 9"),
+                (
+                    r#"die "wrong latest tag""#,
+                    r#"{ echo "wrong latest tag" >&2; exit 9; }"#,
+                ),
+                (
+                    "die 'package-managed directory'",
+                    "{ echo 'package-managed directory' >&2; exit 9; }",
+                ),
+                (r#"-x "$file.sig")"#, r#"-x "$file.sig") || exit 9"#),
+                (
+                    r#"tar -xOzf "$asset" "$bin" > executable"#,
+                    r#"tar -xOzf "$asset" "$bin" > executable || exit 9"#,
+                ),
             ] {
                 let body = source.replace(original, changed);
                 assert_ne!(body, source);
@@ -717,51 +933,47 @@ fn check_shell_reads(
     mut observed: Evidence,
 ) {
     let source = fs::read_to_string(script).unwrap();
-    let changed = source
-        .replacen(
-            "fetch() {",
-            r#"
+    let mut changed = source.replacen(
+        "fetch() {",
+        r#"
 inactive() { echo "$NEVER_CALLED"; }
 # $(inactive)
 printf '%s' '$(inactive)' >/dev/null
+if [ "$version" = latest ]; then https_proxy=local; fi
 nested() { printf '%s' "$https_proxy" > "$HOME/nested"; }
 relay() {
     nested
 }
 fetch() {
     relay"#,
-            1,
-        )
-        .replacen(
-            r#"fetch "$release/$file" "$file""#,
-            r#"fetch "$release/$file" "$file"
-    printf '%s %s' "$GH_TOKEN" "$GITHUB_TOKEN" > "$HOME/inherited"
-    exit 0"#,
-            1,
-        );
+        1,
+    );
+    // The pinned version skips both latest-only assignments. A later
+    // read must see the inherited values even after a successful install.
+    changed.push_str(
+        r#"
+printf '%s %s' "$GH_TOKEN" "$GITHUB_TOKEN" > "$HOME/inherited"
+printf '%s' "${response-}" > "$HOME/response"
+"#,
+    );
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
-    let file = dir.join("observe.sh");
+    let bin = dir.join("bin");
+    fs::create_dir(&bin).unwrap();
+    let file = script.with_file_name("observe.sh");
     fs::write(&file, &changed).unwrap();
     shim(
-        dir,
+        &bin,
         "uname",
         r#"case $1 in -s) echo Linux;; -m) echo x86_64;; esac"#,
     );
-    shim(dir, "minisign", "exit 97");
-    shim(
-        dir,
-        "curl",
-        r#"test -z "$GH_TOKEN" && test -z "$GITHUB_TOKEN""#,
-    );
-    let output = Command::new(shell)
-        .arg0("sh")
-        .arg(file)
+    let release = script.parent().unwrap().parent().unwrap();
+    fs::copy(release.join("minisign"), bin.join("minisign")).unwrap();
+    local_downloads(&bin);
+    let output = install_command(shell, &file, &bin, "oak", "v1.2.3")
         .arg("1.2.3")
-        .env_clear()
-        .current_dir(dir)
         .env("HOME", dir)
-        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        .env("response", "fourth")
         .env("GH_TOKEN", "first")
         .env("GITHUB_TOKEN", "second")
         .env("https_proxy", "third")
@@ -770,9 +982,11 @@ fetch() {
     assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
     assert_eq!(fs::read(dir.join("inherited")).unwrap(), b"first second");
     assert_eq!(fs::read(dir.join("nested")).unwrap(), b"third");
+    assert_eq!(fs::read(dir.join("response")).unwrap(), b"fourth");
+    assert!(dir.join(".local/bin/oak").is_file());
 
     observed.reads = shell_reads(&changed).reads;
-    for key in ["GH_TOKEN", "GITHUB_TOKEN", "https_proxy"] {
+    for key in ["GH_TOKEN", "GITHUB_TOKEN", "https_proxy", "response"] {
         let error = registry.check(Some(binary), Some(&observed)).unwrap_err();
         assert_eq!(error, format!("Installer: undeclared read {key}"));
         assert!(observed.reads.remove(key));
@@ -875,4 +1089,39 @@ echo "$SHORT" "$PARAM" "$LOCAL" "$OTHER"
 #[should_panic(expected = "recursive function")]
 fn recursive_shell_calls_cannot_silently_hide_reads() {
     shell_reads("recur() { recur; }\nrecur");
+}
+
+#[test]
+fn shell_paths_require_bindings_on_every_reachable_branch() {
+    let source = r#"
+if a; then
+    if b; then answer=one; else answer=two; fi
+    echo "$answer"
+elif c; then other=two; fi
+echo "$answer" "$other"
+if a; then both=one; elif b; then both=two; else both=three; fi
+case input in
+    x|y) choice=one; partial=yes ;;
+    z) choice=two; echo "$partial" ;;
+    *) exit 1 ;;
+esac
+case input in a) absent=x ;; esac
+for file in fixed more; do value=one; done
+for item in "$@"; do maybe=one; done
+while false; do skipped=1; done
+false && left=x
+true || right=x
+pipe=x | cat
+echo "$choice" "$partial" "$absent" "$value" "$both"
+echo "$maybe" "$item" "$skipped" "$left" "$right" "$pipe"
+"#;
+    assert_eq!(
+        shell_reads(source).reads,
+        [
+            "absent", "answer", "item", "left", "maybe", "other", "partial", "pipe", "right",
+            "skipped"
+        ]
+        .map(String::from)
+        .into()
+    );
 }
