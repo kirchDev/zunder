@@ -168,8 +168,8 @@ fn crash_recovery_is_explicit_locked_and_idempotent() {
                 snapshot
             );
             // A concurrent fork can retain a copy until it execs.
-            let _inherited = lock.try_clone().unwrap();
-            lock.unlock().unwrap();
+            let _inherited = lock.0.try_clone().unwrap();
+            drop(lock);
             if at == COMMIT {
                 assert_eq!(f.restart().unwrap(), Update::Completed);
                 f.expect(&f.new);
