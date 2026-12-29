@@ -3,7 +3,7 @@ use std::{
     ffi::{OsStr, OsString},
 };
 
-use clap::{Arg, ArgAction, Command};
+use clap::{Arg, ArgAction, ColorChoice, Command, ValueEnum};
 use clap_lex::{OsStrExt, ParsedArg, RawArgs, ShortFlags};
 
 struct Level<'a> {
@@ -230,11 +230,15 @@ fn short_arg(command: &Command, short: char) -> Option<&Arg> {
 // clap validates each command before propagating globals. Supply the other
 // levels' occurrences at each command boundary. Keep originals in place so
 // removing a flag cannot turn its neighbor into an option value.
-pub(crate) fn options(root: &Command, settings: &Command, args: Vec<OsString>) -> Vec<OsString> {
+pub(crate) fn options(
+    root: &Command,
+    settings: &Command,
+    args: Vec<OsString>,
+) -> (Vec<OsString>, ColorChoice) {
     let raw = RawArgs::new(args);
     let mut cursor = raw.cursor();
     let Some(bin) = raw.next_os(&mut cursor) else {
-        return Vec::new();
+        return (Vec::new(), ColorChoice::Auto);
     };
     let mut parents = Vec::new();
     let mut level = Level::new(root, settings, bin.to_owned());
@@ -360,7 +364,26 @@ pub(crate) fn options(root: &Command, settings: &Command, args: Vec<OsString>) -
         result.extend_from_slice(&level.args);
     }
     result.extend(raw.remaining(&mut cursor).map(OsString::from));
-    result
+    // Help and parse failures have no matches. Use only framework options
+    // recognized above, never positional values or an external command’s tail.
+    let mut color = ColorChoice::Auto;
+    for option in parents
+        .iter()
+        .flat_map(|level| &level.globals)
+        .filter_map(|arg| arg.to_str())
+    {
+        if let Some(value) = option.strip_prefix("--color=") {
+            color = ColorChoice::from_str(value, false).unwrap_or(ColorChoice::Never);
+        }
+        if option == "--json"
+            || option
+                .strip_prefix("--format=")
+                .is_some_and(|v| v != "human")
+        {
+            return (result, ColorChoice::Never);
+        }
+    }
+    (result, color)
 }
 
 const PROBE: &str = "\0";
