@@ -355,6 +355,12 @@ struct Gateway {
 
 #[derive(Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 struct Mixed {
+    #[serde(skip_serializing_if = "skip_fallback")]
+    entries: Option<Entries>,
+    #[serde(skip_serializing_if = "skip_endpoint")]
+    one: Option<OneFirst<Endpoint>>,
+    #[serde(skip_serializing_if = "skip_endpoints")]
+    many: Option<ManyFirst<Endpoint>>,
     #[serde(skip_serializing_if = "skip_one")]
     one_first: Option<OneFirst>,
     #[serde(skip_serializing_if = "skip_many")]
@@ -399,6 +405,8 @@ impl Config for Mixed {
     fn trust(&self, source: Source, file: Option<&Path>, key: &[String]) -> bool {
         (key == ["one_first", "threads"]
             || key == ["many_first", "threads"]
+            || key == ["one", "limits", "threads"]
+            || key == ["many", "limits", "threads"]
             || key == ["server", "threads"]
             || key == ["service", "zone"]
             || key == ["pair", "zone"]
@@ -938,20 +946,161 @@ fn check_server<C: Config<Trust = bool> + 'static>(
 
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
-enum OneFirst {
-    One(Server),
-    Many(Vec<Server>),
+enum OneFirst<T = Server> {
+    One(T),
+    Many(Vec<T>),
 }
 
 #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
-enum ManyFirst {
-    Many(Vec<Server>),
+enum ManyFirst<T = Server> {
+    Many(Vec<T>),
     Counts(Vec<u32>),
     Names(Vec<String>),
     Pair(String, u32),
     Label(String),
-    One(Server),
+    One(T),
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct Endpoint {
+    limits: Limits,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+struct Limits {
+    threads: u32,
+}
+
+fn skip_endpoint(value: &Option<OneFirst<Endpoint>>) -> bool {
+    matches!(value, Some(OneFirst::One(e)) if e.limits.threads == 0)
+}
+
+fn skip_endpoints(value: &Option<ManyFirst<Endpoint>>) -> bool {
+    matches!(value, Some(ManyFirst::One(e)) if e.limits.threads == 0)
+}
+
+#[test]
+fn nested_collection_items_require_named_fields() {
+    check_endpoints("one", &[&["one", "limits", "threads"]]);
+    check_endpoints("many", &[&["many", "limits", "threads"]]);
+}
+
+fn check_endpoints(name: &str, public: &'static [&'static [&'static str]]) {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Mixed>::new(dir.path());
+    for file in ["PRIVATE.json", "PRIVATE.yaml", "PRIVATE.toml"] {
+        let path = dir.path().join(file);
+        let document = |json: &str, toml: &str| {
+            if file.ends_with(".toml") {
+                format!("{name} = {toml}")
+            } else {
+                format!(r#"{{"{name}":{json}}}"#)
+            }
+        };
+        for (json, toml) in [
+            (r#"[{"threads":0}]"#, "[{threads=0}]"),
+            (r#"[{"threads":7}]"#, "[{threads=7}]"),
+            (r#"[{"limits":{"wrong":0}}]"#, "[{limits={wrong=0}}]"),
+            (
+                r#"[{"limits":{"threads":0,"other":0}}]"#,
+                "[{limits={threads=0,other=0}}]",
+            ),
+        ] {
+            fs::write(&path, document(json, toml)).unwrap();
+            check_invalid_collection(&path, public);
+        }
+        let named = document(r#"{"limits":{"threads":0}}"#, "{limits={threads=0}}");
+        fs::write(&path, named).unwrap();
+        loader.validate(Some(&path)).unwrap();
+        let loaded = loader.load_with_parents(Some(&path), public).unwrap();
+        let origin = loaded.origin(public[0]).unwrap();
+        assert_eq!(origin.source, Source::Flag);
+        assert!(!origin.trust);
+        let list = document(r#"[{"limits":{"threads":0}}]"#, "[{limits={threads=0}}]");
+        fs::write(&path, list).unwrap();
+        loader.validate(Some(&path)).unwrap();
+        let loaded = loader.load(Some(&path)).unwrap();
+        let origin = loaded.origin(&[name, "0", "limits", "threads"]).unwrap();
+        assert_eq!(origin.source, Source::Flag);
+    }
+}
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+enum Entries {
+    List(Vec<Entry>),
+    Flat(Vec<FlatEntry>),
+    Fallback(Batch),
+}
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct Batch {
+    data: BTreeMap<String, Value>,
+}
+
+fn skip_fallback(entries: &Option<Entries>) -> bool {
+    matches!(entries, Some(Entries::Fallback(_)))
+}
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct FlatEntry {
+    #[serde(flatten)]
+    budget: Budget,
+    tag: String,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct Entry {
+    limits: Budget,
+    #[serde(flatten)]
+    tags: BTreeMap<String, String>,
+}
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+enum Budget {
+    Threads { threads: u32 },
+    Hosts { hosts: BTreeMap<String, String> },
+}
+
+#[test]
+fn nested_items_must_match_one_complete_alternative() {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Mixed>::new(dir.path());
+    let path = dir.path().join("PRIVATE.yaml");
+    for item in [
+        "{}",
+        "{threads: 0}",
+        "{tag: PRIVATE}",
+        "{threads: 0, tag: {}}",
+        "{limits: {}}",
+        "{limits: {wrong: 0}}",
+        "{limits: {threads: 0, hosts: {}}}",
+        "{limits: {threads: {}}}",
+        "{limits: {hosts: {PRIVATE: 1}}}",
+        "{limits: {threads: 0}, tag: {}}",
+    ] {
+        fs::write(&path, format!("entries: [{item}]")).unwrap();
+        check_invalid_collection(&path, &[&["entries"]]);
+    }
+    fs::write(
+        &path,
+        "entries: [{limits: {threads: 0}, tag: PRIVATE}, {limits: {hosts: {PRIVATE: local}}}]",
+    )
+    .unwrap();
+    loader.validate(Some(&path)).unwrap();
+    let loaded = loader.load(Some(&path)).unwrap();
+    assert!(matches!(loaded.value.entries, Some(Entries::List(_))));
+    fs::write(
+        &path,
+        "entries: [{threads: 0, tag: PRIVATE}, {hosts: {PRIVATE: local}, tag: local}]",
+    )
+    .unwrap();
+    let loaded = loader.load(Some(&path)).unwrap();
+    assert!(matches!(loaded.value.entries, Some(Entries::Flat(_))));
 }
 
 fn skip_one(value: &Option<OneFirst>) -> bool {
@@ -982,11 +1131,8 @@ fn collection_alternatives_accept_their_own_shapes() {
 fn check_collection(name: &str, public: &'static [&'static [&'static str]]) {
     let dir = tempfile::tempdir().unwrap();
     let loader = Loader::<Mixed>::new(dir.path());
-    let build = release();
     for file in ["PRIVATE.json", "PRIVATE.yaml"] {
         let path = dir.path().join(file);
-        let flag = format!("--config={file}");
-        let args = ["sample", "info", &flag, "-vv"];
         for input in [
             json!({"threads":0}),
             json!([{"threads":0}, {"threads":7}]),
@@ -1003,30 +1149,39 @@ fn check_collection(name: &str, public: &'static [&'static [&'static str]]) {
         }
         for input in [json!([0, ""]), json!([7, "PRIVATE"]), json!([[0, ""]])] {
             fs::write(&path, json!({name:input}).to_string()).unwrap();
-            let error = loader.load(Some(&path)).err().unwrap();
-            assert_eq!(error.code, "config.invalid");
-            assert_eq!(loader.validate(Some(&path)).err().unwrap(), error);
-            const JOBS: &[&[&str]] = &[&["jobs"]];
-            for keys in [public, JOBS] {
-                let app = || {
-                    sample(Info::new(&build).config(
-                        Loader::<Mixed>::new(dir.path()),
-                        keys,
-                        |_| "local",
-                    ))
-                };
-                let (out, err) = capture(app(), &args, 2);
-                assert!(out.is_empty() && err.contains("config.invalid"));
-                let json = capture(app(), &[&args[..], &["--json"]].concat(), 2);
-                assert_eq!(
-                    json,
-                    capture(app(), &[&args[..], &["--format=json"]].concat(), 2)
-                );
-                let doc: Value = serde_json::from_str(&json.0).unwrap();
-                assert_eq!(doc["error"]["code"], "config.invalid");
-                assert!(json.1.is_empty() && doc.get("data").is_none());
-            }
+            check_invalid_collection(&path, public);
         }
+    }
+}
+
+fn check_invalid_collection(path: &Path, public: &'static [&'static [&'static str]]) {
+    let dir = path.parent().unwrap();
+    let loader = Loader::<Mixed>::new(dir);
+    let build = release();
+    let flag = format!("--config={}", path.file_name().unwrap().to_str().unwrap());
+    let args = ["sample", "info", &flag, "-vv"];
+    let error = loader.load(Some(path)).err().unwrap();
+    assert_eq!(error.code, "config.invalid");
+    assert_eq!(loader.validate(Some(path)).err().unwrap(), error);
+    const JOBS: &[&[&str]] = &[&["jobs"]];
+    for keys in [public, JOBS] {
+        let app = || {
+            sample(
+                Info::new(&build).config(Loader::<Mixed>::new(dir), keys, |trusted| {
+                    if *trusted { "trusted" } else { "untrusted" }
+                }),
+            )
+        };
+        let (out, err) = capture(app(), &args, 2);
+        assert!(out.is_empty() && err.contains("config.invalid"));
+        let json = capture(app(), &[&args[..], &["--json"]].concat(), 2);
+        assert_eq!(
+            json,
+            capture(app(), &[&args[..], &["--format=json"]].concat(), 2)
+        );
+        let doc: Value = serde_json::from_str(&json.0).unwrap();
+        assert_eq!(doc["error"]["code"], "config.invalid");
+        assert!(json.1.is_empty() && doc.get("data").is_none());
     }
 }
 

@@ -346,11 +346,7 @@ impl<'a> Shape<'a> {
             return;
         }
         self.nodes.push(node);
-        if let Some(target) = node["$ref"]
-            .as_str()
-            .and_then(|reference| reference.strip_prefix('#'))
-            .and_then(|pointer| self.root.pointer(pointer))
-        {
+        if let Some(target) = self.reference(node) {
             self.expand(target);
         }
         for keyword in ["allOf", "anyOf", "oneOf"] {
@@ -360,6 +356,13 @@ impl<'a> Shape<'a> {
                 }
             }
         }
+    }
+
+    fn reference(&self, node: &Json) -> Option<&'a Json> {
+        node["$ref"]
+            .as_str()
+            .and_then(|reference| reference.strip_prefix('#'))
+            .and_then(|pointer| self.root.pointer(pointer))
     }
 
     fn declares(&self, path: &[&str]) -> bool {
@@ -391,19 +394,56 @@ impl<'a> Shape<'a> {
             && node["maxItems"].as_u64().is_none_or(|max| len <= max)
             && items.iter().enumerate().all(|(index, item)| {
                 let schema = node["prefixItems"].get(index).or_else(|| node.get("items"));
-                schema.is_none_or(|schema| Self::new(self.root, [schema]).matches_item(item))
+                schema.is_none_or(|schema| self.matches_item(schema, item))
             })
     }
 
-    fn matches_item(&self, item: &Value) -> bool {
-        if self.nodes.iter().all(|node| node.get("type").is_none()) {
-            return self.nodes.iter().all(|node| node.as_bool() != Some(false));
-        }
+    fn matches_item(&self, node: &'a Json, item: &Value) -> bool {
         if let Value::Option(Some(inner)) | Value::Newtype(inner) = item {
-            return self.matches_item(inner);
+            return self.matches_item(node, inner);
         }
-        self.nodes.iter().any(|node| match item {
-            Value::Map(_) => Self::has_type(node, "object"),
+        self.matches_branch(node, item, &mut Vec::new())
+    }
+
+    // Unlike static path lookup, a collection item must satisfy the parent
+    // and a complete alternative. Keep only the fields of matching branches
+    // when checking the catch-all map of a flattened struct.
+    fn matches_branch(&self, node: &'a Json, item: &Value, matched: &mut Vec<&'a Json>) -> bool {
+        if matched.iter().any(|seen| std::ptr::eq(*seen, node)) {
+            return true;
+        }
+        let start = matched.len();
+        matched.push(node);
+        if let Some(target) = self.reference(node)
+            && !self.matches_branch(target, item, matched)
+        {
+            return false;
+        }
+        if let Some(branches) = node["allOf"].as_array()
+            && !branches
+                .iter()
+                .all(|b| self.matches_branch(b, item, matched))
+        {
+            return false;
+        }
+        for keyword in ["anyOf", "oneOf"] {
+            if let Some(branches) = node[keyword].as_array() {
+                let parent = matched.len();
+                if !branches.iter().any(|branch| {
+                    matched.truncate(parent);
+                    self.matches_branch(branch, item, matched)
+                }) {
+                    return false;
+                }
+            }
+        }
+        if let Value::Map(fields) = item {
+            return self.matches_object(node, fields, &matched[start..]);
+        }
+        if node.get("type").is_none() {
+            return node != false;
+        }
+        match item {
             Value::Seq(items) => self.matches_array(node, items),
             Value::Bool(_) => Self::has_type(node, "boolean"),
             Value::String(_) | Value::Char(_) => Self::has_type(node, "string"),
@@ -411,6 +451,41 @@ impl<'a> Shape<'a> {
             Value::Bytes(_) => Self::has_type(node, "array"),
             Value::F32(_) | Value::F64(_) => Self::has_type(node, "number"),
             _ => Self::has_type(node, "integer") || Self::has_type(node, "number"),
+        }
+    }
+
+    fn matches_object(
+        &self,
+        node: &'a Json,
+        fields: &BTreeMap<Value, Value>,
+        matched: &[&Json],
+    ) -> bool {
+        if node == false || (node.get("type").is_some() && !Self::has_type(node, "object")) {
+            return false;
+        }
+        if let Some(names) = node["required"].as_array()
+            && !names.iter().all(|name| {
+                name.as_str()
+                    .is_some_and(|name| fields.contains_key(&Value::String(name.into())))
+            })
+        {
+            return false;
+        }
+        fields.iter().all(|(key, value)| {
+            let Value::String(name) = key else {
+                return false;
+            };
+            let schema = node["properties"]
+                .get(name)
+                .or_else(|| node.get("additionalProperties"))
+                .or_else(|| {
+                    if matched.iter().any(|b| b["properties"].get(name).is_some()) {
+                        None
+                    } else {
+                        node.get("unevaluatedProperties")
+                    }
+                });
+            schema.is_none_or(|schema| self.matches_item(schema, value))
         })
     }
 
