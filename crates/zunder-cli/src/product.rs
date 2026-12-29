@@ -169,7 +169,11 @@ pubkey = "{key}"
 version=${GITIGNORE_SYNC_VERSION:-latest}
 api=${GITIGNORE_SYNC_API_URL:-$api}
 base=${GITIGNORE_SYNC_RELEASE_URL:-$base}
-alias=gis"#;
+alias=gis
+if [ -n "${_ZUNDER_GIS_PLATFORM:-}" ] && [ -n "${GH_TOKEN:-}" ]; then
+  github_action=true
+  export GH_HOST=github.com
+fi"#;
                 platform = "${_ZUNDER_GIS_PLATFORM:-$(native_platform)}";
                 reported = "$version";
                 legacy = include_str!("../templates/attestation.sh.in");

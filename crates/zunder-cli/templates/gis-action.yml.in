@@ -8,7 +8,7 @@ inputs:
     description: Release version
     default: latest
   token:
-    description: Token for release provenance
+    description: Token for GitHub release lookup, downloads and attestation verification
     default: ${{ github.token }}
 outputs:
   status:

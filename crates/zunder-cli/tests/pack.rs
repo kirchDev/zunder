@@ -244,11 +244,13 @@ fn fake_curl(root: &Path) {
         r#"
 while [ $# -gt 0 ]; do
  case "$1" in
+  *fixture-only*) exit 1;;
   https://*) url=$1;;
   -o) shift; output=$1;;
  esac
  shift
 done
+test -z "${GH_TOKEN:-}"
 echo "$url" >> "$HOME/requests"
 if [ "${url##*/}" = latest ]; then
  printf '{"tag_name":"%s"}\n' "${LATEST_TAG-v1.2.3}"
@@ -855,6 +857,69 @@ fn standalone_installers_detect_translated_apple_silicon() {
             fs::remove_file(&requests).unwrap();
         }
     }
+}
+
+#[test]
+fn gitignore_sync_action_authenticates_only_github_release_requests() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    product_release(root, "gitignore-sync", "1.2.3", "#!/bin/sh\necho 1.2.3\n");
+    verifier(root);
+    let text = fs::read_to_string(root.join("out/action.yml")).unwrap();
+    assert!(text.contains("GH_TOKEN: ${{ inputs.token }}"));
+    tool(
+        &root.join("gh"),
+        r#"
+test "$GH_TOKEN" = fixture-only
+case "$1" in
+  api)
+    test "$*" = "api --hostname github.com repos/kirchDev/gitignore-sync/releases/latest"
+    echo latest >> "$HOME/authenticated"
+    echo '{"tag_name":"v1.2.3"}' ;;
+  release)
+    test "$2 $3 $4 $5 $6" = "download v1.2.3 --repo github.com/kirchDev/gitignore-sync --pattern"
+    echo "$7" >> "$HOME/authenticated"
+    test -z "${REFUSE_DOWNLOAD:-}"
+    cp "$FIXTURES/$7" "$7" ;;
+  *) exit 1 ;;
+esac"#,
+    );
+    let requests = root.join("requests");
+    let authenticated = root.join("authenticated");
+    let install = |version| {
+        let mut cmd = gis_action(root, version, "Linux", "X64");
+        cmd.env("GH_TOKEN", "fixture-only");
+        cmd
+    };
+    let asset = "gitignore-sync-x86_64-unknown-linux-musl.tar.gz";
+    for (version, lookup) in [("latest", "latest\n"), ("1.2.3", "")] {
+        run(&mut install(version));
+        assert!(!requests.exists(), "unexpected anonymous download");
+        assert_eq!(
+            fs::read_to_string(&authenticated).unwrap(),
+            format!("{lookup}SHA256SUMS\nSHA256SUMS.sig\n{asset}\n{asset}.sig\n")
+        );
+        fs::remove_file(&authenticated).unwrap();
+    }
+
+    let refused = install("1.2.3")
+        .env("REFUSE_DOWNLOAD", "1")
+        .output()
+        .unwrap();
+    assert!(!refused.status.success() && !requests.exists());
+    assert_eq!(fs::read_to_string(&authenticated).unwrap(), "SHA256SUMS\n");
+    fs::remove_file(&authenticated).unwrap();
+
+    run(install("latest")
+        .env("GITIGNORE_SYNC_API_URL", "https://mirror.invalid/api")
+        .env("GITIGNORE_SYNC_RELEASE_URL", "https://mirror.invalid/files"));
+    assert!(!authenticated.exists());
+    let urls = fs::read_to_string(requests).unwrap();
+    assert_eq!(urls.lines().count(), 5);
+    assert!(
+        urls.lines()
+            .all(|url| url.starts_with("https://mirror.invalid/"))
+    );
 }
 
 fn bumpthis_action(root: &Path, tag: &str) -> Command {
