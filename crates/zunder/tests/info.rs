@@ -42,6 +42,15 @@ struct Settings {
     #[serde(rename = "PRIVATE_KEY")]
     token: String,
     hosts: BTreeMap<String, String>,
+    server: Option<Server>,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+struct Server {
+    threads: u32,
+    #[serde(rename = "PRIVATE_PROFILE")]
+    profile: String,
 }
 
 impl Config for Settings {
@@ -49,7 +58,10 @@ impl Config for Settings {
     const ENV: &'static str = "SAMPLE_CONFIG";
     const XDG_DIR: &'static str = "sample";
     type Trust = bool;
-    fn trust(&self, source: Source, _: Option<&Path>, key: &[String]) -> bool {
+    fn trust(&self, source: Source, file: Option<&Path>, key: &[String]) -> bool {
+        if key.first().is_some_and(|name| name == "server") {
+            return key == ["server", "threads"] && source == Source::Default && file.is_none();
+        }
         source == Source::Default || key == ["hosts"]
     }
     fn valid(&self) -> bool {
@@ -101,6 +113,63 @@ fn config_uses_public_schema_order_and_parent_trust_without_values_or_paths() {
         keys.iter()
             .all(|key| key["source"] == "default" && key["trust"] == "trusted")
     );
+}
+
+#[test]
+fn optional_section_uses_the_declared_childs_trust_even_when_absent() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = release();
+    let app = || {
+        sample(Info::new(&build).config(
+            Loader::<Settings>::new(dir.path()),
+            &[&["server", "threads"]],
+            |trusted| if *trusted { "trusted" } else { "untrusted" },
+        ))
+    };
+    for (contents, source, trust) in [
+        (None, "default", "trusted"),
+        (Some(""), "default", "trusted"),
+        (
+            Some("[server]\nPRIVATE_PROFILE = 'PRIVATE'"),
+            "default",
+            "trusted",
+        ),
+        (Some("[server]\nthreads = 3"), "flag", "untrusted"),
+    ] {
+        let mut args = vec!["sample", "info", "-vv"];
+        if let Some(text) = contents {
+            fs::write(dir.path().join("PRIVATE.toml"), text).unwrap();
+            args.push("--config=PRIVATE.toml");
+        }
+        let (human, err) = capture(app(), &args, 0);
+        assert!(err.is_empty());
+        assert!(human.contains(&format!("server.threads: {source} ({trust})\n")));
+        args.push("--json");
+        let (out, err) = capture(app(), &args, 0);
+        assert!(err.is_empty());
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            doc["data"]["config"],
+            json!({"keys":[{"key":"server.threads","source":source,"trust":trust}],"omitted":true})
+        );
+    }
+}
+
+#[test]
+fn unknown_schema_paths_still_fail() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = release();
+    let check = |keys| {
+        let app = sample(Info::new(&build).config(
+            Loader::<Settings>::new(dir.path()),
+            keys,
+            |_| "trusted",
+        ));
+        let (out, err) = capture(app, &["sample", "info"], 2);
+        assert!(out.is_empty() && err.contains("info.config"));
+    };
+    check(&[&["unknown", "threads"]]);
+    check(&[&["jobs", "threads"]]);
 }
 
 #[test]

@@ -79,6 +79,17 @@ impl<C: Config> Loaded<C> {
             Value::Option(Some(inner)) | Value::Newtype(inner) => {
                 return self.record(inner, raw, path, source, file, parents);
             }
+            Value::Option(None) if raw.is_none() => {
+                // An absent section has no serialized children. Only the tool's
+                // declared paths identify the defaults to assess beneath it.
+                for key in parents {
+                    if key.len() > path.len() && path.as_slice() == &key[..path.len()] {
+                        let child = key.iter().map(|s| s.to_string()).collect();
+                        self.record_origin(child, Source::Default, None);
+                    }
+                }
+                false
+            }
             Value::Map(map) if !map.is_empty() => {
                 for (key, child) in map {
                     let Value::String(name) = key else {
@@ -114,17 +125,21 @@ impl<C: Config> Loaded<C> {
             } else {
                 (Source::Default, None)
             };
-            let trust = self.value.trust(source, file, path);
-            self.origins.insert(
-                path.clone(),
-                Origin {
-                    source,
-                    file: file.map(Path::to_owned),
-                    trust,
-                },
-            );
+            self.record_origin(path.clone(), source, file);
         }
         Ok(())
+    }
+
+    fn record_origin(&mut self, path: Vec<String>, source: Source, file: Option<&Path>) {
+        let trust = self.value.trust(source, file, &path);
+        self.origins.insert(
+            path,
+            Origin {
+                source,
+                file: file.map(Path::to_owned),
+                trust,
+            },
+        );
     }
 }
 
@@ -196,6 +211,7 @@ impl<C: Config> Loader<C> {
 
     /// Also assess the selected containers themselves. A map's source and trust
     /// cannot be inferred from its children, which can include defaults.
+    /// Declared paths beneath an omitted option receive their own default trust.
     pub fn load_with_parents(
         &self,
         flag: Option<&Path>,
