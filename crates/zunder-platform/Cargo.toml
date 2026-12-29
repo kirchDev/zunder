@@ -1,10 +1,12 @@
 [package]
 name = "zunder-platform"
-version = "0.0.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT"
-publish = false
+description = "Unix and Windows process ownership and installation access for zunder"
+repository = "https://github.com/kirchDev/zunder"
+publish = ["crates-io"]
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["event", "fs", "process"] }
