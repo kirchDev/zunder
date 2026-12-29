@@ -2,7 +2,8 @@
 
 Build one registry for each product. Pass the binary name and environment
 prefix from the validated `[package.metadata.zunder]` table. A declaration
-named `<TOOL>_LOG` uses that exact prefix. Absolute names stay unchanged.
+named `<TOOL>_LOG` uses that exact prefix. Absolute names keep their case,
+including lowercase ambient keys.
 Select only the controls the product actually reads.
 
 ```rust
@@ -42,20 +43,25 @@ On Unix the CLI tests build a signed-key scaffold offline and run its binary
 and shell installer in disposable directories. The current scaffold reads
 `HOME` in the installer and no environment variables directly in the binary.
 The developer CLI reads `PATH` for the policy checker. Neither ambient input
-is a supported control.
+is a supported control. Only `status` and `sync` can report a finding.
+Reusing a destination with `new` is an error.
 
 Build evidence independently of the declarations. The generated pair check
-uses the pinned compiler's MIR for direct Rust environment calls, uppercase
-parameter expansions in the shell template, and process outcomes with local
-command doubles. Update the probes when changing those conventions. Missing
-artifacts leave parity unverified. Keep build inputs and third-party library
-internals outside this inventory.
+inspects direct Rust environment calls in the pinned compiler's MIR. Pair
+that evidence with execution checks such as the policy checker's search path.
+The shell probe checks expansions after template substitution, tracking
+simple assignments, case arms and loop variables. Extend it when introducing
+new shell syntax. Run each installer failure path with local command doubles.
+Missing artifacts leave parity unverified. Keep build inputs and third-party
+library internals outside this inventory.
 
 The gitignore-sync v0.13.0 compatibility fixtures exercise the split between
 the binary's download URL and the installer's release URL. To also check the
-archived executable on x86_64 Linux, provide the
+archived executable in a network-isolated x86_64 Linux runner, provide the
 [offline cache](../../fixtures/README.md) and run
 `cargo test --locked -p zunder-cli --test legacy -- --include-ignored`.
-The archived executable rejects the synthetic HTTP API endpoint before a
-download. The separate URL fixtures cover both readers without fetching a
-release.
+The archived check exercises success, drift, failure and the presence-based
+color overrides. It verifies the default API endpoint with unset and empty
+inputs via failed offline lookups, and the HTTP refusal with a synthetic
+endpoint. Local models cover the download and installer URL selections
+without fetching a release.
