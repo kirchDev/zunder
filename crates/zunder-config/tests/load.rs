@@ -74,7 +74,7 @@ fn selects_one_file_in_precedence_order_without_merging() {
 #[test]
 fn stops_at_worktree_marker_unless_tool_declares_compatibility() {
     use zunder_config::Config;
-    #[derive(serde::Serialize, serde::Deserialize)]
+    #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
     struct Compat(Sample);
     impl Config for Compat {
         const FILES: &'static [&'static str] = Sample::FILES;
@@ -286,7 +286,7 @@ fn changing_sources_recomputes_trust_including_defaults() {
 #[test]
 fn invalid_defaults_fail_even_without_a_file() {
     use zunder_config::Config;
-    #[derive(serde::Serialize, serde::Deserialize)]
+    #[derive(serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
     struct RequiredPort(Sample);
     impl Config for RequiredPort {
         const FILES: &'static [&'static str] = Sample::FILES;

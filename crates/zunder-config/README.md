@@ -5,8 +5,15 @@ environment variable, recognized basenames (starter TOML first), XDG
 subdirectory and semantic check. Use Serde defaults for omitted fields and
 a separate secret-free `starter()`. Keep the same string keys and structure
 when reading and serializing so the loader can match effective fields to
-input paths. The [sample](examples/sample/config.rs) also derives
-`JsonSchema` when the `schema` feature is on.
+input paths. Derive `schemars::JsonSchema` on the same type and its nested
+types, as in the [sample](examples/sample/config.rs). Add `schemars = "1"`
+to the tool's dependencies for the derive macro.
+
+The loader uses the input schema in every feature mode. This lets it
+reject positional structs even when Serde flattens or omits a section.
+The library uses Schemars core without its derive dependency. The `schema`
+feature exposes schema export, and `json` and `yaml` enable their file
+codecs independently.
 
 Build a loader with the absolute working directory. Supply the process
 environment with `.with_env(|name| std::env::var_os(name))` or pass an
@@ -25,6 +32,12 @@ configuration uses the validated empty document. `validate` requires a file.
 tool-assessed trust. Sequence indices are decimal path segments. A value
 explicitly set to its default still comes from the file. The tool decides
 which values it can use, including those from an explicit path.
+
+Use `load_with_parents` for static paths that also need a trust assessment
+when a section is absent or omitted during serialization. Only declared
+properties qualify. Request the parent of a dynamic map, since individual
+entries and sequence indices are runtime data. An explicit null supplies
+the parent while an absent child keeps its own default origin.
 
 ## Try the sample
 

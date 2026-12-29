@@ -29,5 +29,6 @@ process = ["dep:zunder-process"]
 https-hooks = ["process", "update", "zunder-process/https"]
 
 [dev-dependencies]
+schemars = "1"
 tempfile = "3"
 zunder-config = { path = "../zunder-config", features = ["json", "yaml"] }
