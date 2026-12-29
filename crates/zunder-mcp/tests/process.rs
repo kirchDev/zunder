@@ -297,6 +297,7 @@ struct Client {
     dir: tempfile::TempDir,
     server: Child,
     replies: Receiver<String>,
+    next_request: u64,
 }
 impl Client {
     fn new() -> Self {
@@ -323,6 +324,7 @@ impl Client {
             dir,
             server,
             replies,
+            next_request: 0,
         }
     }
     fn send(&mut self, request: Value) {
@@ -334,9 +336,11 @@ impl Client {
         serde_json::from_str(&line).unwrap()
     }
     fn request(&mut self, method: &str, params: Value) -> Value {
-        self.send(json!({"jsonrpc":"2.0","id":9,"method":method,"params":params}));
+        self.next_request += 1;
+        let id = format!("request-{}", self.next_request);
+        self.send(json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}));
         let reply = self.read();
-        assert_eq!(reply["id"], 9);
+        assert_eq!(reply["id"], id);
         reply
     }
     fn starts(&self) -> usize {
