@@ -69,7 +69,7 @@ fn finish(root: &Path) -> io::Result<()> {
 }
 
 fn valid(entry: &Entry) -> bool {
-    matches!(
+    (matches!(
         entry.path.as_str(),
         "Cargo.toml"
             | "rust-toolchain.toml"
@@ -85,11 +85,14 @@ fn valid(entry: &Entry) -> bool {
             | ".github/workflows/promotion-pr.yml"
             | ".github/dependabot.yml"
             | STATE
-    ) && entry
-        .before
+    ) || crate::scaffold::SITE
         .iter()
-        .chain(&entry.after)
-        .all(|image| image.mode <= 0o777)
+        .any(|(path, _)| *path == entry.path))
+        && entry
+            .before
+            .iter()
+            .chain(&entry.after)
+            .all(|image| image.mode <= 0o777)
 }
 
 pub fn recover(root: &Path) -> io::Result<()> {

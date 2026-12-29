@@ -249,6 +249,9 @@ impl Plan {
         ] {
             plan.output(root, path, None, wanted)?;
         }
+        for &(path, content) in scaffold::SITE {
+            plan.output(root, path, None, Some(content.into()))?;
+        }
         for (path, stub) in [
             (
                 ".github/workflows/ci.yml",
