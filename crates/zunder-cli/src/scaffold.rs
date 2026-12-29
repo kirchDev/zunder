@@ -99,7 +99,7 @@ pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()>
     Ok(())
 }
 
-pub const REVISION: &str = "a596ea98ef2cd763eaab908f693726ebc83de61c";
+pub const REVISION: &str = "c4c845fdf8ca04d05b5bf106bdb160cf233d19d5";
 pub fn digest() -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
