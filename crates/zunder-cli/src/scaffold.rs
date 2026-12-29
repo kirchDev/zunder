@@ -85,6 +85,7 @@ pub const SITE: &[(&str, &str)] = site!(
     "duxt.build.ts",
     "nuxt.config.ts",
     "package.json",
+    "patches/node-pre-gyp-2.0.3.patch",
     "pnpm-lock.yaml",
     "pnpm-workspace.yaml",
     ".gitignore",

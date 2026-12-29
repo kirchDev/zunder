@@ -1165,6 +1165,12 @@ fn sync_protects_the_site_preset_and_leaves_tool_inputs_alone() {
     let config = path.join("site.json");
     fs::write(&config, "owner input").unwrap();
     assert!(run(&path, &["sync"], 0).contains("current"));
+    let patch = site.join("patches/node-pre-gyp-2.0.3.patch");
+    let original = fs::read(&patch).unwrap();
+    fs::write(&patch, "custom patch").unwrap();
+    assert!(run(&path, &["sync"], 1).contains(".zunder/site/patches/node-pre-gyp-2.0.3.patch"));
+    assert_eq!(fs::read_to_string(&patch).unwrap(), "custom patch");
+    fs::write(&patch, original).unwrap();
     fs::write(site.join("package.json"), "local edit").unwrap();
     assert!(run(&path, &["sync"], 1).contains(".zunder/site/package.json"));
     assert_eq!(
