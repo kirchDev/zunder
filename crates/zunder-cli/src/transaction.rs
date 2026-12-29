@@ -72,6 +72,7 @@ fn valid(entry: &Entry) -> bool {
     matches!(
         entry.path.as_str(),
         "Cargo.toml"
+            | "deny.toml"
             | "src/release.rs"
             | "install.sh"
             | "release.pub"
