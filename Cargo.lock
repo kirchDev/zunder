@@ -1699,6 +1699,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
+ "zunder-platform",
  "zunder-version",
 ]
 

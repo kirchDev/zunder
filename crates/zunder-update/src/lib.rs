@@ -7,7 +7,7 @@ pub use zunder_version::{BuildIdentity, Version};
 mod client;
 mod install;
 mod notice;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod transaction;
 mod update;
 mod verify;
@@ -23,6 +23,8 @@ pub enum Error {
     InvalidIdentity,
     Ownership,
     RepairRequired(std::path::PathBuf),
+    /// A failed publication changed the live pair and restored it under lock.
+    RolledBack(Box<Error>),
     Untrusted,
     Unsupported,
     Busy,
@@ -78,7 +80,7 @@ impl Product {
 }
 
 fn exclusive(path: &std::path::Path) -> Result<std::fs::File, Error> {
-    use std::fs::{File, TryLockError};
+    use std::fs::File;
     let mut options = File::options();
     #[cfg(unix)]
     {
@@ -97,6 +99,11 @@ fn exclusive(path: &std::path::Path) -> Result<std::fs::File, Error> {
     if !file.metadata()?.is_file() {
         return Err(Error::InvalidIdentity);
     }
+    try_exclusive(file)
+}
+
+fn try_exclusive(file: std::fs::File) -> Result<std::fs::File, Error> {
+    use std::fs::TryLockError;
     file.try_lock().map_err(|e| match e {
         TryLockError::WouldBlock => Error::Busy,
         TryLockError::Error(e) => Error::Io(e),
@@ -109,15 +116,19 @@ impl std::fmt::Display for Error {
         f.write_str(match self {
             Self::InvalidIdentity => "invalid product or release identity",
             Self::Ownership => "cannot confirm standalone installation ownership",
+            Self::RolledBack(error) => return write!(f, "previous installation restored after update failed ({error})"),
             Self::RepairRequired(dir) => {
                 return write!(
                     f,
-                    "manual repair required in {}. Preserve the update recovery files.",
+                    "manual repair required in {}. Preserve the update recovery files and use a verified installer if the launch path is missing.",
                     dir.display()
                 );
             }
             Self::Untrusted => "untrusted installation or recovery data",
             Self::Unsupported => "running binary replacement is unsupported",
+            #[cfg(windows)]
+            Self::Busy => "installation is busy",
+            #[cfg(not(windows))]
             Self::Busy => "another update holds the installation lock",
             Self::InvalidCache => "invalid update cache",
             Self::Signature(name) => {
@@ -137,10 +148,10 @@ impl std::fmt::Display for Error {
 
 impl std::error::Error for Error {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        if let Self::Io(e) = self {
-            Some(e)
-        } else {
-            None
+        match self {
+            Self::Io(e) => Some(e),
+            Self::RolledBack(e) => Some(e),
+            _ => None,
         }
     }
 }
