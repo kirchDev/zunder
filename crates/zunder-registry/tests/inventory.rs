@@ -185,8 +185,8 @@ fn scaffold_checks_the_pair_as_shipped() {
     assert!(!env.contains("HOME") && !env.contains("TREE_LOG"));
     for row in [
         "1 | validation failed",
-        "2 | invalid version or unsupported platform",
-        "shell-dependent | missing or empty version or HOME (Dash 2, Bash as sh 1)",
+        "0 | installed or help",
+        "shell-dependent | missing or empty HOME or option argument (Dash 2, Bash as sh 1)",
         "pass-through | command failure",
     ] {
         assert!(
@@ -195,7 +195,17 @@ fn scaffold_checks_the_pair_as_shipped() {
         );
     }
     assert!(registry.reads(Reader::Installer, "HOME"));
+    assert!(registry.reads(Reader::Installer, "PWD"));
+    assert!(!env.contains("PWD"));
+    assert!(!registry.reads(Reader::Binary, "PWD"));
+    assert!(env.contains("| OAK_COMPLETE | Binary | bash, zsh, fish or powershell |"));
+    assert!(!env.contains("TREE_COMPLETE") && !env.contains("_CLAP_"));
+    let other = Registry::generated("oak-tree", "OAK").unwrap();
+    assert!(other.reads(Reader::Binary, "OAK_TREE_COMPLETE"));
+    assert!(!other.reads(Reader::Binary, "OAK_COMPLETE"));
     let mut cli = Evidence::default();
+    cli.reads
+        .extend(["OAK_COMPLETE", "_CLAP_COMPLETE_INDEX", "_CLAP_IFS"].map(String::from));
     cli.exit("standard", "all", "success", 0);
     cli.exit("standard", "all", "error", 2);
     assert!(
@@ -249,12 +259,12 @@ fn ambient_names_preserve_case_without_relaxing_product_prefixes() {
 #[test]
 fn developer_findings_are_command_specific() {
     let (_, page) = Registry::developer().unwrap().references();
-    for cmd in ["new", "status", "sync"] {
+    for cmd in ["new", "pack", "status", "sync"] {
         assert!(page.contains(&format!("| Binary | standard | {cmd} | 0 | success |")));
         assert!(page.contains(&format!("| Binary | standard | {cmd} | 2 | error |")));
         assert_eq!(
             page.contains(&format!("| Binary | standard | {cmd} | 1 | finding |")),
-            cmd != "new"
+            matches!(cmd, "status" | "sync")
         );
     }
     assert!(!page.contains("| all | 1 |"));

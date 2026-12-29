@@ -40,25 +40,32 @@ cargo test --locked -p zunder-cli --test registry --test legacy
 ```
 
 On Unix the CLI tests build a signed-key scaffold offline and run its binary
-and shell installer in disposable directories. The current scaffold reads
-`HOME` in the installer and no environment variables directly in the binary.
-The developer CLI reads `PATH` for the policy checker. Neither ambient input
-is a supported control. Only `status` and `sync` can report a finding.
-Reusing a destination with `new` is an error.
+and shell installer in disposable directories. The binary selects a completion
+shell with `<BIN>_COMPLETE`. This uses the uppercased binary name with hyphens
+converted to underscores, even if the configured environment prefix differs.
+Bash and Zsh also use `_CLAP_COMPLETE_INDEX` and `_CLAP_IFS` internally.
+The installer reads `HOME` and uses `PWD` to resolve a relative directory.
+The developer CLI reads `PATH` for the policy checker. Only `status` and
+`sync` can report a finding. Reusing an output directory with `new` or
+`pack` is an error.
 
-Build evidence independently of the declarations. The generated pair check
-inspects direct Rust environment calls in the pinned compiler's MIR. Pair
-that evidence with execution checks such as the policy checker's search path.
-The shell probe checks expansions after template substitution, tracking
-simple assignments, case arms and loop variables. Extend it when introducing
-new shell syntax. Run each installer failure path with local command doubles.
-For a missing or empty version or home directory, compare the status with
-a failed parameter expansion in the same shell. Dash returns 2 and Bash
-invoked as sh returns 1. The installer explicitly exits 2 for an invalid
-version or unsupported platform. The tests run the system shell and also
-exercise Dash and Bash as sh when installed under `/bin`.
-Missing artifacts leave parity unverified. Keep build inputs and third-party
-library internals outside this inventory.
+Build evidence independently of the declarations. Inspect direct Rust
+environment calls in the pinned compiler's MIR. Check whether each binary
+runs the facade with completion or a palette enabled before counting those
+optional reads. Exercise the actual selector, word index and separator in
+fresh processes. Neither CLI currently selects a palette.
+
+The shell probe checks expansions after template substitution. It tracks
+simple assignments, case arms, loop variables, multiline literals and calls
+to the generated shell functions. Extend it when introducing new syntax.
+Verify an offline signed installation and check failures with local command
+doubles. The installer exits 1 on validation errors, including unlisted
+releases and unsupported platforms. For missing or empty `HOME` or a missing
+argument to `--dir` or `--version`, compare the status with a failed parameter
+expansion in the same shell. Dash returns 2 and Bash invoked as sh returns 1.
+The tests run the system shell and also exercise Dash and Bash as sh when
+installed under `/bin`. Missing artifacts leave parity unverified. Keep build
+inputs and third-party library internals outside this inventory.
 
 The gitignore-sync v0.13.0 compatibility fixtures exercise the split between
 the binary's download URL and the installer's release URL. To also check the

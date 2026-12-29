@@ -8,6 +8,9 @@ use std::{
 use tempfile::tempdir;
 use zunder_registry::{Evidence, Registry};
 
+#[path = "fixtures/pack.rs"]
+mod release_fixture;
+
 fn status(output: &std::process::Output) -> u8 {
     u8::try_from(output.status.code().expect("process terminated by signal")).unwrap()
 }
@@ -40,6 +43,8 @@ fn developer_cli_passes_only_the_search_path_to_policy() {
             .current_dir(dir)
             .env("PATH", &search)
             .env("UNRELATED", "marker")
+            .env("DEMO_COMPLETE", "invalid")
+            .env("ZUNDER_COMPLETE", "invalid")
             .args([cmd])
             .arg(&project)
             .output()
@@ -66,6 +71,17 @@ fn developer_cli_passes_only_the_search_path_to_policy() {
         assert!(String::from_utf8_lossy(&output.stdout).contains("conflict deny.toml"));
         cli.exit("standard", command, "finding", status(&output));
     }
+    let stage = tempdir().unwrap();
+    release_fixture::project(stage.path(), "demo", b"offline release");
+    for meaning in ["success", "error"] {
+        let output = release_fixture::pack(stage.path())
+            .env_clear()
+            .env("PATH", &search)
+            .output()
+            .unwrap();
+        cli.exit("standard", "pack", meaning, status(&output));
+    }
+    assert!(stage.path().join("out/inventory.json").is_file());
     Registry::developer()
         .unwrap()
         .check(Some(&cli), None)
@@ -87,23 +103,24 @@ fn shell_reads(script: &str) -> Evidence {
 
     let mut evidence = Evidence::default();
     let mut locals = std::collections::BTreeSet::new();
-    for line in script.lines().map(str::trim_start) {
-        if line.starts_with('#') {
+    let mut literal = false;
+    for line in shell_statements(script) {
+        if !literal && line.starts_with('#') {
             continue;
         }
         let mut quoted = false;
         let mut chars = line.char_indices();
         while let Some((i, ch)) = chars.next() {
+            if literal {
+                literal = ch != '\'';
+                continue;
+            }
             match ch {
                 '#' if !quoted && (i == 0 || line[..i].ends_with(char::is_whitespace)) => break,
                 '\\' => {
                     chars.next();
                 }
-                '\'' if !quoted => {
-                    chars
-                        .find(|(_, c)| *c == '\'')
-                        .expect("installer: unterminated literal");
-                }
+                '\'' if !quoted => literal = true,
                 '"' => quoted = !quoted,
                 '$' => {
                     let rest = chars.as_str();
@@ -119,6 +136,9 @@ fn shell_reads(script: &str) -> Evidence {
                 _ => {}
             }
         }
+        if literal {
+            continue;
+        }
         if let Some(binding) = line.strip_prefix("for ") {
             locals.insert(identifier(binding));
         } else {
@@ -133,17 +153,47 @@ fn shell_reads(script: &str) -> Evidence {
             }
         }
     }
+    assert!(!literal, "installer: unterminated literal");
     evidence
+}
+
+// The generated installer calls its multiline functions as simple commands,
+// in command substitutions or after a pipe. Their inputs are expanded on
+// invocation, after locals such as the release tag have been initialized.
+fn shell_statements(script: &str) -> Vec<&str> {
+    let mut lines = script.lines().map(str::trim_start);
+    let mut functions = std::collections::BTreeMap::new();
+    let mut statements = Vec::new();
+    while let Some(line) = lines.next() {
+        if let Some(name) = line.strip_suffix("() {") {
+            let body: Vec<_> = lines.by_ref().take_while(|line| *line != "}").collect();
+            functions.insert(name, body);
+            continue;
+        }
+        for (&name, body) in &functions {
+            if line.split_whitespace().next() == Some(name)
+                || line.contains(&format!("$({name} "))
+                || line.contains(&format!("$({name})"))
+                || line.contains(&format!("| {name})"))
+            {
+                statements.extend(body);
+            }
+        }
+        statements.push(line);
+    }
+    statements
 }
 
 fn installer(script: &Path, shell: &str, expected: Option<u8>) -> Evidence {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
     let mut evidence = shell_reads(&fs::read_to_string(script).unwrap());
-    // Local command doubles leave a marker in place of a downloaded executable.
+    // Route release requests to the signed local fixture and check the installed bytes.
     let bin = dir.join("bin");
     fs::create_dir(&bin).unwrap();
     let home = dir.join("false");
+    fs::create_dir(&home).unwrap();
+    let release = script.parent().unwrap().parent().unwrap();
     let invoke = |file: &Path, args: &[&str], destination: Option<&Path>| {
         let mut sh = Command::new(shell);
         sh.arg0("sh")
@@ -151,6 +201,7 @@ fn installer(script: &Path, shell: &str, expected: Option<u8>) -> Evidence {
             .args(args)
             .current_dir(dir)
             .env_clear()
+            .env("FIXTURES", release.join("assets"))
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
         if let Some(value) = destination {
             sh.env("HOME", value);
@@ -165,111 +216,278 @@ fn installer(script: &Path, shell: &str, expected: Option<u8>) -> Evidence {
         assert_eq!(expansion, code, "{shell} as sh");
     }
     let run = |args: &[&str], destination: Option<&Path>| invoke(script, args, destination);
-    let mut invalid = |version: &str, message: &str| {
-        let output = run(&[version], Some(&home));
-        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
-        evidence.exit(
-            "standard",
-            "install",
-            "invalid version or unsupported platform",
-            status(&output),
-        );
-    };
     shim(&bin, "curl", "exit 99");
     shim(&bin, "uname", "echo unsupported");
-    invalid("1.0", "Unsupported platform");
+    fs::copy(release.join("minisign"), bin.join("minisign")).unwrap();
+    let mut invalid = |args: &[&str], message: &str| {
+        let output = run(args, Some(&home));
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains(message),
+            "{output:?}"
+        );
+        evidence.exit("standard", "install", "validation failed", status(&output));
+    };
+    invalid(&["0.1.0"], "Unsupported platform");
     shim(
         &bin,
         "uname",
         r#"case $1 in -s) echo Linux;; -m) echo x86_64;; esac"#,
     );
-    invalid("bad", "");
-    invalid("1/2", "");
+    invalid(&["bad"], "unlisted release");
+    invalid(&["1/2"], "unlisted release");
+    invalid(&["--bad"], "unknown option");
+    invalid(&["--dir=", "0.1.0"], "missing directory");
     let mut missing = |args: &[&str], destination: Option<&Path>, message: &str| {
         let output = run(args, destination);
         assert!(String::from_utf8_lossy(&output.stderr).contains(message));
         evidence.shell_expansion(
             "standard",
             "install",
-            "missing or empty version or HOME (Dash 2, Bash as sh 1)",
+            "missing or empty HOME or option argument (Dash 2, Bash as sh 1)",
             status(&output),
             expansion,
         );
     };
-    missing(&[], Some(&home), "supply an exact release version");
-    missing(&[""], Some(&home), "supply an exact release version");
-    missing(&["1.0"], None, "HOME");
-    missing(&["1.0"], Some(Path::new("")), "HOME");
-    let install = || status(&run(&["1.0"], Some(&home)));
+    missing(&["--version"], Some(&home), "missing version");
+    missing(&["--version", ""], Some(&home), "missing version");
+    missing(&["--dir"], Some(&home), "missing directory");
+    missing(&["--dir", ""], Some(&home), "missing directory");
+    missing(&["0.1.0"], None, "HOME");
+    missing(&["0.1.0"], Some(Path::new("")), "HOME");
+    let exact = || run(&["0.1.0"], Some(&home));
     for code in [17, 23] {
         shim(&bin, "curl", &format!("exit {code}"));
-        evidence.forwarded("standard", "install", "command failure", install(), code);
+        for output in [exact(), run(&[], Some(&home))] {
+            evidence.forwarded(
+                "standard",
+                "install",
+                "command failure",
+                status(&output),
+                code,
+            );
+        }
     }
-    shim(&bin, "curl", ":");
-    shim(&bin, "shasum", "echo 123");
-    shim(&bin, "minisign", "echo invalid");
-    evidence.exit("standard", "install", "validation failed", install());
     shim(
         &bin,
-        "minisign",
-        r#"echo "oak tag=v1.0 file=$6 sha256=123""#,
+        "curl",
+        r#"
+while [ $# -gt 0 ]; do
+    case "$1" in
+        https://*) url=$1 ;;
+        -o) shift; output=$1 ;;
+    esac
+    shift
+done
+if [ "$url" = https://api.github.com/repos/kirchDev/oak/releases/latest ]; then
+    echo '{"tag_name":"v0.1.0"}'
+else
+    cp "$FIXTURES/$output" "$output"
+fi"#,
     );
-    shim(&bin, "awk", "echo mismatch");
-    evidence.exit("standard", "install", "validation failed", install());
-    shim(&bin, "awk", "echo 123");
-    for body in ["echo wrong-name", r#"case $1 in -tzf) echo oak;; esac"#] {
+    for body in ["echo mismatch", r#"case $1 in -tzf) echo oak;; esac"#] {
         shim(&bin, "tar", body);
-        evidence.exit("standard", "install", "validation failed", install());
+        let output = exact();
+        assert!(
+            String::from_utf8_lossy(&output.stderr).contains("archive members")
+                || String::from_utf8_lossy(&output.stderr).contains("expected one executable"),
+            "{output:?}"
+        );
+        evidence.exit("standard", "install", "validation failed", status(&output));
     }
-    shim(
-        &bin,
-        "tar",
-        r#"case $1 in -tzf) echo oak;; -xOzf) echo installed;; esac"#,
+    fs::remove_file(bin.join("tar")).unwrap();
+    shim(&bin, "awk", "echo mismatch");
+    let checksum = exact();
+    assert!(String::from_utf8_lossy(&checksum.stderr).contains("checksum"));
+    evidence.exit(
+        "standard",
+        "install",
+        "validation failed",
+        status(&checksum),
     );
-    evidence.exit("standard", "install", "installed", install());
-    assert_eq!(
-        fs::read(home.join(".local/bin/oak")).unwrap(),
-        b"installed\n"
+    fs::remove_file(bin.join("awk")).unwrap();
+    for (args, dest) in [
+        (&[][..], home.join(".local/bin")),
+        (&["--dir", "nearby", "0.1.0"][..], dir.join("nearby")),
+    ] {
+        let output = run(args, Some(&home));
+        assert!(output.status.success(), "{output:?}");
+        evidence.exit("standard", "install", "installed or help", status(&output));
+        assert_eq!(
+            fs::read(dest.join("oak")).unwrap(),
+            b"#!/bin/sh\necho 'oak 0.1.0'\n"
+        );
+        assert!(dest.join(".oak.receipt").is_file());
+    }
+    evidence.exit(
+        "standard",
+        "install",
+        "installed or help",
+        status(&run(&["--help"], Some(&home))),
     );
     evidence
 }
 
-// Inspect compiled calls, so renamed imports are included but build scripts,
-// cfg(test) inputs and compile-time env! expansions are not.
-fn binary_reads(root: &Path, binary: &str) -> Evidence {
-    fn visit(dir: &Path, binary: &str, evidence: &mut Evidence, seen: &mut bool) {
+// MIR includes unused library functions. Record calls from the binary and
+// keep opt-in reads separate until the dispatch path has been identified.
+#[derive(Default)]
+struct Calls {
+    direct: Evidence,
+    colors: Vec<String>,
+    completion: Vec<String>,
+    shell_selectors: usize,
+    seen: bool,
+    runs: bool,
+    palette: bool,
+    completes: bool,
+}
+
+impl Calls {
+    fn scan(&mut self, mir: &str, binary: bool, facade: bool) {
+        self.seen |= binary;
+        let mut early = false;
+        let mut detect = false;
+        for line in mir.lines() {
+            if line.starts_with("fn ") {
+                early = facade && line.starts_with("fn early(_1: &mut clap::Command,");
+                detect = facade
+                    && line.starts_with("fn globals::")
+                    && line.contains("::detect(_1: &mut Terminal)");
+            }
+            if binary && line.contains(" -> [") && line.contains("App") {
+                self.runs |= line.contains(">::run(") || line.contains(">::run_from");
+                self.completes |= line.contains(">::completion(");
+                self.palette |= line.contains(">::palette(");
+            }
+            assert!(
+                !line.contains("vars() ->") && !line.contains("vars_os() ->"),
+                "Binary: unbounded environment read"
+            );
+            if !line.contains("var_os::<") && !line.contains("var::<") {
+                continue;
+            }
+            let key = line
+                .split_once("(const \"")
+                .and_then(|(_, s)| s.split_once("\")"))
+                .map(|(key, _)| key.to_owned());
+            match key {
+                None if early => self.shell_selectors += 1,
+                None => panic!("Binary: dynamic environment read needs a probe"),
+                Some(name) if early => self.completion.push(name),
+                Some(name) if detect => self.colors.push(name),
+                Some(name) => {
+                    self.direct.reads.insert(name);
+                }
+            }
+        }
+    }
+
+    fn visit(&mut self, dir: &Path, binary: &str) {
         for entry in fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             if path.is_dir() {
-                visit(&path, binary, evidence, seen);
+                self.visit(&path, binary);
                 continue;
             }
             let name = path.file_name().unwrap().to_str().unwrap();
-            if !name.ends_with(".mir") || !(name == binary || name.starts_with("zunder")) {
-                continue;
-            }
-            *seen |= name == binary;
-            for line in fs::read_to_string(path).unwrap().lines() {
-                if line.contains("var_os::<") || line.contains("var::<") {
-                    let key = line
-                        .split_once("(const \"")
-                        .and_then(|(_, s)| s.split_once("\")"))
-                        .expect("Binary: dynamic environment read needs a probe")
-                        .0;
-                    evidence.reads.insert(key.to_owned());
-                }
-                assert!(
-                    !line.contains("vars() ->") && !line.contains("vars_os() ->"),
-                    "Binary: unbounded environment read"
+            if name.ends_with(".mir") && (name == binary || name.starts_with("zunder")) {
+                self.scan(
+                    &fs::read_to_string(&path).unwrap(),
+                    name == binary,
+                    name.starts_with("zunder-"),
                 );
             }
         }
     }
-    let mut evidence = Evidence::default();
-    let mut seen = false;
-    visit(root, binary, &mut evidence, &mut seen);
-    assert!(seen, "Binary: missing compiled read evidence");
-    evidence
+}
+
+fn binary_reads(root: &Path, binary: &str) -> Evidence {
+    let mut calls = Calls::default();
+    calls.visit(root, binary);
+    assert!(calls.seen, "Binary: missing compiled read evidence");
+    if !calls.colors.is_empty() {
+        calls.colors.sort();
+        assert_eq!(
+            calls.colors,
+            ["COLORTERM", "FORCE_COLOR", "NO_COLOR", "TERM"]
+        );
+        if calls.runs && calls.palette {
+            calls.direct.reads.extend(calls.colors);
+        }
+    }
+    if calls.shell_selectors != 0 || !calls.completion.is_empty() {
+        assert_eq!(calls.shell_selectors, 1, "Binary: unprobed dynamic read");
+        calls.completion.sort();
+        assert_eq!(calls.completion, ["_CLAP_COMPLETE_INDEX", "_CLAP_IFS"]);
+        if calls.runs && calls.completes {
+            calls.direct.reads.extend(calls.completion);
+            // The real selector is checked with a fresh process below.
+            let name = binary.strip_suffix(".mir").unwrap();
+            calls.direct.reads.insert(format!(
+                "{}_COMPLETE",
+                name.to_ascii_uppercase().replace('-', "_")
+            ));
+        }
+    }
+    calls.direct
+}
+
+fn check_completion(exe: &Path) {
+    let run = |shell: &str, args: &[&str], vars: &[(&str, &str)]| {
+        Command::new(exe)
+            .env_clear()
+            .env("OAK_COMPLETE", shell)
+            .envs(vars.iter().copied())
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    for off in ["", "0"] {
+        let output = run(off, &["inspect", "chosen"], &[]);
+        assert_eq!(status(&output), 0);
+        assert_eq!(output.stdout, b"chosen\n");
+    }
+    assert_eq!(status(&run("unknown", &["inspect", "chosen"], &[])), 2);
+    for shell in ["fish", "powershell"] {
+        let out = run(
+            shell,
+            &["--", "oak", "ins"],
+            &[("_CLAP_COMPLETE_INDEX", "42"), ("_CLAP_IFS", "|")],
+        );
+        assert!(out.status.success());
+        assert_eq!(out.stdout.trim_ascii_end(), b"inspect");
+    }
+    for shell in ["bash", "zsh"] {
+        let args = ["--", "oak", "", "ins"];
+        let last = run(shell, &args, &[]);
+        assert!(last.status.success());
+        assert_eq!(last.stdout.trim_ascii_end(), b"inspect");
+        for value in ["", "invalid"] {
+            let ignored = run(shell, &args, &[("_CLAP_COMPLETE_INDEX", value)]);
+            assert!(ignored.status.success());
+            assert_eq!(ignored.stdout, last.stdout);
+        }
+        let index = ("_CLAP_COMPLETE_INDEX", "1");
+        let list = run(shell, &args, &[index]);
+        let joined = run(shell, &args, &[index, ("_CLAP_IFS", "|")]);
+        assert!(list.status.success() && joined.status.success());
+        let text = std::str::from_utf8(&list.stdout).unwrap().trim_end();
+        assert!(text.lines().any(|name| name == "mcp"));
+        assert!(text.lines().any(|name| name == "inspect"));
+        let empty = run(shell, &args, &[index, ("_CLAP_IFS", "")]);
+        assert!(empty.status.success());
+        assert_eq!(
+            empty.stdout.trim_ascii_end(),
+            text.replace('\n', "").as_bytes()
+        );
+        assert_eq!(
+            joined.stdout.trim_ascii_end(),
+            text.replace('\n', "|").as_bytes()
+        );
+        assert_eq!(
+            status(&run(shell, &args, &[("_CLAP_COMPLETE_INDEX", "4")])),
+            2
+        );
+    }
 }
 
 #[test]
@@ -277,21 +495,8 @@ fn generated_pair() {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
     let path = dir.join("oak");
-    let key = minisign::KeyPair::generate_unencrypted_keypair(minisign::KeyAlgorithm::Ed25519)
-        .unwrap()
-        .pk
-        .to_base64();
-    assert!(
-        Command::new(env!("CARGO_BIN_EXE_zunder"))
-            .env_clear()
-            .env("PATH", std::env::var_os("PATH").unwrap())
-            .current_dir(dir)
-            .args(["new", "--public-key", &key])
-            .arg(&path)
-            .status()
-            .unwrap()
-            .success()
-    );
+    release_fixture::project(dir, "oak", b"#!/bin/sh\necho 'oak 0.1.0'\n");
+    release_fixture::verifier(dir);
     let cargo: toml::Table =
         toml::from_str(&fs::read_to_string(path.join("Cargo.toml")).unwrap()).unwrap();
     let product = &cargo["package"]["metadata"]["zunder"];
@@ -312,6 +517,7 @@ fn generated_pair() {
             .success()
     );
     let mut binary = binary_reads(&target, "oak.mir");
+    check_completion(&target.join("debug/oak"));
     let run = |args: &[&str]| {
         Command::new(target.join("debug/oak"))
             .env_clear()
@@ -340,6 +546,12 @@ fn generated_pair() {
     }
 
     let mut changed = fs::read_to_string(script).unwrap();
+    let mut without_pwd = shell_reads(&changed);
+    assert!(without_pwd.reads.remove("PWD"));
+    let error = registry
+        .check(Some(&binary), Some(&without_pwd))
+        .unwrap_err();
+    assert!(error.contains("Installer") && error.contains("PWD"));
     changed.push_str(
         r#"
 echo "${https_proxy-}" > marker
@@ -375,8 +587,10 @@ fn extra_reads_are_visible_without_printing_values() {
         .check(Some(&binary_reads(dir, "oak.mir")), None)
         .unwrap_err();
     assert!(error.contains("Binary") && error.contains("NEW_CONTROL"));
-    let shell = shell_reads("echo \"${HOME}\" \"${UNDOCUMENTED:-}\"");
+    let shell = shell_reads(r#"echo "$HOME" "$PWD" "${UNDOCUMENTED:-}""#);
     let mut cli = Evidence::default();
+    cli.reads
+        .extend(["OAK_COMPLETE", "_CLAP_COMPLETE_INDEX", "_CLAP_IFS"].map(String::from));
     cli.exit("standard", "all", "success", 0);
     cli.exit("standard", "all", "error", 2);
     let error = registry.check(Some(&cli), Some(&shell)).unwrap_err();
@@ -391,11 +605,26 @@ LOCAL=oak
 value="${https_proxy-}"
 echo "$LOCAL" "$value" '${LITERAL}' "\$ESCAPED" # $COMMENT
 echo "${MixedCase:-$fallback}" "${#length}"
+fetch() {
+    echo "$tag" "$FROM_FUNCTION"
+}
+tag=v1
+fetch a b
+perl -e '
+    my $IGNORED = 0;
+' "$EXTERNAL"
 "#;
     assert_eq!(
         shell_reads(script).reads,
-        ["MixedCase", "fallback", "https_proxy", "length"]
-            .map(String::from)
-            .into()
+        [
+            "EXTERNAL",
+            "FROM_FUNCTION",
+            "MixedCase",
+            "fallback",
+            "https_proxy",
+            "length"
+        ]
+        .map(String::from)
+        .into()
     );
 }

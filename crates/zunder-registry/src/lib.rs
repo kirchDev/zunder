@@ -16,7 +16,7 @@ pub enum Reader {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Variable {
-    /// An exact name or a product-relative name beginning with <TOOL>_.
+    /// Exact name, metadata prefix (`<TOOL>_`) or normalized binary name (`<BIN>_`).
     pub name: &'static str,
     pub readers: &'static [Reader],
     pub values: &'static str,
@@ -106,8 +106,12 @@ impl Registry {
             links: BTreeMap::new(),
         };
         for &var in variables {
-            let name = match var.name.strip_prefix("<TOOL>_") {
-                Some(suffix) if !suffix.is_empty() => format!("{prefix}_{suffix}"),
+            let name = match var.name.split_once('_') {
+                Some(("<TOOL>", suffix)) if !suffix.is_empty() => format!("{prefix}_{suffix}"),
+                Some(("<BIN>", suffix)) if !suffix.is_empty() => {
+                    let bin = tool.to_ascii_uppercase().replace('-', "_");
+                    format!("{bin}_{suffix}")
+                }
                 _ => var.name.to_owned(),
             };
             if !env_name(&name)

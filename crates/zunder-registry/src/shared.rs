@@ -39,7 +39,7 @@ pub const TERM: Variable = Variable {
 impl Registry {
     pub fn developer() -> Result<Self, String> {
         let mut exits = Vec::new();
-        for command in ["new", "status", "sync"] {
+        for command in ["new", "pack", "status", "sync"] {
             exits.push(Exit {
                 command,
                 ..STANDARD[0]
@@ -48,7 +48,7 @@ impl Registry {
                 command,
                 ..STANDARD[2]
             });
-            if command != "new" {
+            if matches!(command, "status" | "sync") {
                 exits.push(Exit {
                     command,
                     ..STANDARD[1]
@@ -65,9 +65,18 @@ const HOME: Variable = Variable {
     values: "home directory",
     unset: "installation fails",
     empty: "installation fails",
-    exception: "Destination is .local/bin under this directory.",
+    exception: "Required before options. Default destination is .local/bin under this directory.",
     sensitive: false,
     internal: true,
+};
+
+const PWD: Variable = Variable {
+    name: "PWD",
+    values: "shell working directory",
+    unset: "initialized by the shell",
+    empty: "initialized by the shell",
+    exception: "Used to resolve relative installation directories.",
+    ..HOME
 };
 
 const fn install(status: Status, meaning: &'static str) -> Exit {
@@ -80,22 +89,52 @@ const fn install(status: Status, meaning: &'static str) -> Exit {
     }
 }
 
+const COMPLETE: Variable = Variable {
+    name: "<BIN>_COMPLETE",
+    readers: &[Reader::Binary],
+    values: "bash, zsh, fish or powershell",
+    unset: "normal dispatch",
+    empty: "normal dispatch",
+    exception: "0 disables completion. Any other unknown shell is an error.",
+    sensitive: false,
+    internal: false,
+};
+
+const INDEX: Variable = Variable {
+    name: "_CLAP_COMPLETE_INDEX",
+    values: "zero-based word index",
+    unset: "last word",
+    empty: "last word",
+    exception: "Bash and Zsh only. An index past the next word is an error.",
+    internal: true,
+    ..COMPLETE
+};
+
+const SEPARATOR: Variable = Variable {
+    name: "_CLAP_IFS",
+    values: "separator between suggestions",
+    unset: "newline",
+    empty: "no separator",
+    exception: "Bash and Zsh only.",
+    internal: true,
+    ..COMPLETE
+};
+
 impl Registry {
-    /// The signed scaffold currently has no direct binary environment reads.
+    /// The signed scaffold enables dynamic completion and installs under HOME.
     pub fn generated(bin: &str, prefix: &str) -> Result<Self, String> {
         Self::resolve(
             bin,
             prefix,
-            &[HOME],
+            &[HOME, PWD, COMPLETE, INDEX, SEPARATOR],
             &[
                 STANDARD[0],
                 STANDARD[2],
-                install(Status::Fixed(0), "installed"),
+                install(Status::Fixed(0), "installed or help"),
                 install(Status::Fixed(1), "validation failed"),
-                install(Status::Fixed(2), "invalid version or unsupported platform"),
                 install(
                     Status::ShellExpansion,
-                    "missing or empty version or HOME (Dash 2, Bash as sh 1)",
+                    "missing or empty HOME or option argument (Dash 2, Bash as sh 1)",
                 ),
                 install(Status::Forwarded, "command failure"),
             ],
