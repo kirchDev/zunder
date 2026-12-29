@@ -315,6 +315,109 @@ fn report_finds_default_entries_beneath_a_skipped_section() {
     }
 }
 
+#[test]
+fn report_requires_a_typed_answer_when_skipped_siblings_cannot_be_rebuilt() {
+    #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema, PartialEq)]
+    struct Named {
+        name: String,
+        #[serde(default)]
+        hosts: BTreeMap<String, String>,
+    }
+
+    fn named() -> Named {
+        Named {
+            name: "PRIVATE_NAME".into(),
+            hosts: default_hosts(),
+        }
+    }
+
+    fn skip_named(group: &Named) -> bool {
+        group == &named()
+    }
+
+    fn local() -> HostConfig {
+        HostConfig {
+            jobs: 1,
+            hosts: BTreeMap::new(),
+        }
+    }
+
+    fn skip_local(group: &HostConfig) -> bool {
+        group.jobs == 1 && group.hosts.is_empty()
+    }
+
+    #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+    struct Profile<const TYPED: bool> {
+        #[serde(default = "named", skip_serializing_if = "skip_named")]
+        remote: Named,
+        #[serde(default = "local", skip_serializing_if = "skip_local")]
+        local: HostConfig,
+    }
+
+    impl<const TYPED: bool> Config for Profile<TYPED> {
+        const FILES: &'static [&'static str] = Settings::FILES;
+        const ENV: &'static str = Settings::ENV;
+        const XDG_DIR: &'static str = Settings::XDG_DIR;
+        type Trust = bool;
+
+        fn trust(&self, source: Source, _: Option<&Path>, _: &[String]) -> bool {
+            source == Source::Default
+        }
+        fn valid(&self) -> bool {
+            true
+        }
+        fn starter() -> Self {
+            Self {
+                remote: named(),
+                local: local(),
+            }
+        }
+        fn has_hidden_map_entries(&self) -> Option<bool> {
+            TYPED.then_some(!self.remote.hosts.is_empty() || !self.local.hosts.is_empty())
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let build = release();
+    let keys: &[&[&str]] = &[
+        &["remote"],
+        &["remote", "hosts"],
+        &["remote", "name"],
+        &["local"],
+        &["local", "hosts"],
+        &["local", "jobs"],
+    ];
+    let label = |trusted: &bool| if *trusted { "trusted" } else { "untrusted" };
+    let unchecked =
+        || sample(Info::new(&build).config(Loader::<Profile<false>>::new(dir.path()), keys, label));
+    let typed =
+        || sample(Info::new(&build).config(Loader::<Profile<true>>::new(dir.path()), keys, label));
+    let args = ["sample", "info", "--config", "PRIVATE.toml", "-vv"];
+    let json_args = [&args[..], &["--json"]].concat();
+    let alias = [&args[..], &["--format=json"]].concat();
+    for (input, omitted) in [
+        ("[local.hosts]", true),
+        ("[remote]\nname = 'PRIVATE_OTHER'", false),
+    ] {
+        fs::write(dir.path().join("PRIVATE.toml"), input).unwrap();
+        let (out, err) = capture(unchecked(), &args, 2);
+        assert!(out.is_empty() && err.contains("config.omissions"));
+        let error = capture(unchecked(), &json_args, 2);
+        assert_eq!(error, capture(unchecked(), &alias, 2));
+        let doc: Value = serde_json::from_str(&error.0).unwrap();
+        assert!(error.1.is_empty() && doc["error"]["code"] == "config.omissions");
+
+        let (out, err) = capture(typed(), &args, 0);
+        assert!(err.is_empty());
+        assert_eq!(out.contains("omitted"), omitted);
+        let json = capture(typed(), &json_args, 0);
+        assert_eq!(json, capture(typed(), &alias, 0));
+        let doc: Value = serde_json::from_str(&json.0).unwrap();
+        assert!(json.1.is_empty());
+        assert_eq!(doc["data"]["config"]["omitted"], omitted);
+    }
+}
+
 fn empty_server(server: &Option<Server>) -> bool {
     server
         .as_ref()

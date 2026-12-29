@@ -565,3 +565,66 @@ fn skipped_recursive_sections_stop_at_absent_children() {
         assert_eq!(fs::read_to_string(&path).unwrap(), input);
     }
 }
+
+#[test]
+fn report_preserves_a_required_sibling_when_comparing_a_default_map() {
+    use serde::{Deserialize, Serialize};
+    use std::{collections::BTreeMap, path::Path};
+    use zunder_config::Config;
+
+    type Hosts = BTreeMap<String, String>;
+
+    #[derive(Deserialize, Serialize, schemars::JsonSchema)]
+    struct Server {
+        name: String,
+        #[serde(default, skip_serializing_if = "skip_hosts")]
+        hosts: Hosts,
+    }
+
+    fn skip_hosts(hosts: &Hosts) -> bool {
+        !hosts.is_empty()
+    }
+
+    fn server() -> Server {
+        Server {
+            name: "PRIVATE_SERVER".into(),
+            hosts: Hosts::from([("PRIVATE_HOST".into(), "PRIVATE_ADDRESS".into())]),
+        }
+    }
+
+    #[derive(Deserialize, Serialize, schemars::JsonSchema)]
+    struct Profile {
+        #[serde(default = "server")]
+        server: Server,
+    }
+
+    impl Config for Profile {
+        const FILES: &'static [&'static str] = Sample::FILES;
+        const ENV: &'static str = Sample::ENV;
+        const XDG_DIR: &'static str = Sample::XDG_DIR;
+        type Trust = bool;
+        fn trust(&self, source: Source, _: Option<&Path>, _: &[String]) -> bool {
+            source == Source::Default
+        }
+        fn valid(&self) -> bool {
+            true
+        }
+        fn starter() -> Self {
+            Self { server: server() }
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let loader = Loader::<Profile>::new(dir.path());
+    let keys: &[&[&str]] = &[&["server", "name"], &["server", "hosts"]];
+    let (loaded, omitted) = loader.load_for_report(None, keys).unwrap();
+    assert!(omitted);
+    assert_eq!(loaded.value.server.name, "PRIVATE_SERVER");
+    assert_eq!(loaded.value.server.hosts.len(), 1);
+    for key in keys {
+        let source = loaded.origin(key).unwrap();
+        assert_eq!(source.source, Source::Default);
+        assert!(source.trust && source.file.is_none());
+    }
+}

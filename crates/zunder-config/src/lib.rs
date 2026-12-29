@@ -27,8 +27,9 @@ pub trait Config: DeserializeOwned + Serialize + schemars::JsonSchema {
     fn valid(&self) -> bool;
 
     /// Whether this value contains map entries that serialization hides.
-    /// Return a typed answer when both empty and populated maps are hidden
-    /// or when decoding a second in-memory value would have side effects.
+    /// Return a typed answer if serialization hides both empty and populated
+    /// maps, skipped sections supply their own sibling defaults, or decoding
+    /// another in-memory value would have side effects.
     /// By default the reporter checks skipped map defaults against empty maps.
     fn has_hidden_map_entries(&self) -> Option<bool> {
         None
@@ -218,7 +219,9 @@ impl<C: Config> Loader<C> {
     /// Return the same data as [Self::load_with_parents] plus a flag indicating
     /// whether the selection omits any effective keys or explicit input entries.
     /// This observes entries skipped by serialization without reading twice or
-    /// asking the tool to assess trust for ignored fields.
+    /// asking the tool to assess trust for ignored fields. If a comparison
+    /// cannot preserve sibling fields, the report needs a typed answer from
+    /// [Config::has_hidden_map_entries] or it returns `config.omissions`.
     pub fn load_for_report(
         &self,
         flag: Option<&Path>,
@@ -364,7 +367,14 @@ fn decode<C: Config>(
         || loaded
             .value
             .has_hidden_map_entries()
-            .unwrap_or_else(|| shape.hidden_map_entries::<C>(&raw, &effective, &mut Vec::new(), 0));
+            .or_else(|| shape.hidden_map_entries::<C>(&raw, &effective, &mut Vec::new(), 0))
+            .ok_or_else(|| {
+                Diagnostic::new(
+                    "config.omissions",
+                    "Cannot determine whether the report omits configuration entries",
+                    "Implement Config::has_hidden_map_entries for this configuration type.",
+                )
+            })?;
     Ok((loaded, omitted))
 }
 
@@ -486,50 +496,59 @@ impl<'a> Shape<'a> {
         effective: &Value,
         path: &mut Vec<&'a str>,
         known_depth: usize,
-    ) -> bool {
+    ) -> Option<bool> {
         let known_depth = match field(effective, path).or_else(|| field(raw, path)) {
             Some(Value::Map(_)) => path.len(),
-            Some(_) => return false,
+            Some(_) => return Some(false),
             None => {
                 if !self.declares_map() {
-                    return false;
+                    return Some(false);
                 }
                 // A synthetic child could make an absent option appear.
                 // Rule out null before descending into a skipped section.
                 if self.nodes.iter().any(|node| Self::has_type(node, "null"))
-                    && !Self::reveals::<C>(raw, effective, path, Value::Unit)
+                    && !Self::reveals::<C>(raw, effective, path, Value::Unit)?
                 {
-                    return false;
+                    return Some(false);
                 }
                 if self.nodes.iter().any(|node| Self::is_map(node))
-                    && Self::reveals::<C>(raw, effective, path, Value::Map(BTreeMap::new()))
+                    && Self::reveals::<C>(raw, effective, path, Value::Map(BTreeMap::new()))?
                 {
-                    return true;
+                    return Some(true);
                 }
                 known_depth
             }
         };
-        self.nodes
+        // A known omission settles the question even if another branch
+        // would need a typed answer. Never treat uncertainty as an empty map.
+        let mut result = Some(false);
+        for name in self
+            .nodes
             .iter()
             .filter_map(|node| node["properties"].as_object())
             .flat_map(|props| props.keys())
-            .any(|name| {
-                // A recursive schema can describe infinitely many paths.
-                // Revisit a property only while the data supports that depth.
-                if path[known_depth..]
-                    .iter()
-                    .any(|&key| std::ptr::eq(key, name.as_str()))
-                {
-                    return false;
-                }
-                let Some(child) = self.property(&[name]) else {
-                    return false;
-                };
-                path.push(name);
-                let omitted = child.hidden_map_entries::<C>(raw, effective, path, known_depth);
-                path.pop();
-                omitted
-            })
+        {
+            // A recursive schema can describe infinitely many paths.
+            // Revisit a property only while the data supports that depth.
+            if path[known_depth..]
+                .iter()
+                .any(|&key| std::ptr::eq(key, name.as_str()))
+            {
+                continue;
+            }
+            let Some(child) = self.property(&[name]) else {
+                continue;
+            };
+            path.push(name);
+            let omitted = child.hidden_map_entries::<C>(raw, effective, path, known_depth);
+            path.pop();
+            match omitted {
+                Some(true) => return Some(true),
+                Some(false) => {}
+                None => result = None,
+            }
+        }
+        result
     }
 
     // Only observe whether the replacement reveals a previously hidden
@@ -539,28 +558,55 @@ impl<'a> Shape<'a> {
         effective: &Value,
         path: &[&str],
         replacement: Value,
-    ) -> bool {
-        let mut input = raw.clone();
-        let mut slot = &mut input;
-        for &name in path {
-            let Value::Map(fields) = slot else {
-                return false;
-            };
-            slot = fields
-                .entry(Value::String(name.into()))
-                .or_insert_with(|| Value::Map(BTreeMap::new()));
+    ) -> Option<bool> {
+        let (key, parents) = path.split_last()?;
+        let observe = |replacement| {
+            let mut input = raw.clone();
+            let mut slot = &mut input;
+            for (i, &name) in parents.iter().enumerate() {
+                slot = object_mut(slot)?
+                    .entry(Value::String(name.into()))
+                    .or_insert_with(|| {
+                        // A visible sibling can be required even when its
+                        // enclosing section comes entirely from defaults.
+                        field(effective, &parents[..=i])
+                            .cloned()
+                            .unwrap_or_else(|| Value::Map(BTreeMap::new()))
+                    });
+            }
+            if let Some(value) = replacement {
+                object_mut(slot)?.insert(Value::String((*key).into()), value);
+            }
+            let value = input.deserialize_into::<C>().ok()?;
+            serde_value::to_value(value).ok()
+        };
+
+        // Constructing a missing section may drop a required sibling or
+        // use different defaults. Check that step alone before changing a map.
+        if field(raw, parents).is_none()
+            && field(effective, parents).is_none()
+            && observe(None)? != *effective
+        {
+            return None;
         }
-        *slot = replacement;
-        input
-            .deserialize_into::<C>()
-            .ok()
-            .and_then(|value| serde_value::to_value(value).ok())
-            .is_some_and(|output| {
-                (1..=path.len()).any(|n| {
-                    let prefix = &path[..n];
-                    field(effective, prefix).is_none() && field(&output, prefix).is_some()
-                })
-            })
+        let mut output = observe(Some(replacement))?;
+        if output == *effective {
+            return Some(false);
+        }
+
+        // Only a newly visible field or section can establish an omission.
+        // Changes to unrelated siblings make the observation inconclusive.
+        let mut slot = &mut output;
+        for (i, &name) in path.iter().enumerate() {
+            let fields = object_mut(slot)?;
+            let key = Value::String(name.into());
+            if field(effective, &path[..=i]).is_none() {
+                fields.remove(&key)?;
+                break;
+            }
+            slot = fields.get_mut(&key)?;
+        }
+        (output == *effective).then_some(true)
     }
 
     fn has_type(node: &Json, kind: &str) -> bool {
@@ -633,6 +679,16 @@ fn unwrapped(mut value: &Value) -> &Value {
         value = inner;
     }
     value
+}
+
+fn object_mut(mut value: &mut Value) -> Option<&mut BTreeMap<Value, Value>> {
+    while let Value::Option(Some(inner)) | Value::Newtype(inner) = value {
+        value = inner;
+    }
+    match value {
+        Value::Map(fields) => Some(fields),
+        _ => None,
+    }
 }
 
 fn field<'a>(mut value: &'a Value, path: &[&str]) -> Option<&'a Value> {
