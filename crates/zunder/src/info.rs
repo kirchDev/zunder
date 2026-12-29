@@ -7,7 +7,7 @@ use std::{io::Write, process::ExitCode};
 use zunder_config::{Config, Loader, Source};
 use zunder_diagnostic::Diagnostic;
 use zunder_output::{Json, Output};
-use zunder_term::{CheckedWriter, Stream};
+use zunder_term::{CheckedWriter, Stream, sanitize};
 
 #[cfg(feature = "update")]
 use crate::update::{Installation, Kind, Ownership, Product};
@@ -144,7 +144,8 @@ impl Report<'_> {
             Extension::Fields { data, .. } => {
                 text.push_str("Extension:\n");
                 for (name, value) in data {
-                    text.push_str(&format!("  {}: {value}\n", name.escape_default()));
+                    let value = sanitize(&value.to_string());
+                    text.push_str(&format!("  {}: {value}\n", sanitize(name)));
                 }
             }
             Extension::Unavailable { error, .. } => {

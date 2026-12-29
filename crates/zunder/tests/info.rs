@@ -1402,3 +1402,37 @@ fn report_formats_are_fixed_but_custom_info_can_register_more() {
         }
     }
 }
+
+#[test]
+fn extension_escapes_foreign_fields_only_in_human_output() {
+    let build = release();
+    let name = "zone\u{7f}\u{9b}\u{2028}\u{202e}";
+    let value = json!({"title":name,"labels":[name],"nested":{name:1}});
+    let fields = serde_json::Map::from_iter([(name.into(), value.clone())]);
+    let color = zunder::BrandColor([1, 2, 3], 12);
+    let app = || {
+        sample(Info::new(&build).extension(|| Ok::<_, ()>(fields.clone()))).palette(
+            zunder::Palette {
+                accent: color,
+                info: color,
+                success: color,
+                warning: color,
+                error: color,
+            },
+        )
+    };
+    for choice in ["always", "never"] {
+        let args = ["sample", "info", "--color", choice];
+        let (human, err) = capture(app(), &args, 0);
+        assert!(err.is_empty());
+        assert_eq!(human.matches(&zunder_term::sanitize(name)).count(), 4);
+        let json = capture(app(), &[&args[..], &["--json"]].concat(), 0);
+        assert_eq!(
+            json,
+            capture(app(), &[&args[..], &["--format=json"]].concat(), 0)
+        );
+        let doc: Value = serde_json::from_str(&json.0).unwrap();
+        assert_eq!(doc["data"]["extension"]["data"][name], value);
+        assert!(json.1.is_empty());
+    }
+}
