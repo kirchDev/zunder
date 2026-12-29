@@ -1,6 +1,6 @@
 if [ "$profile" = sigstore ]; then
   for part in intoto sigstore; do
-    fetch "${base%/}/$tag/$asset.$part.json" "$asset.$part.json"
+    fetch "$release/$asset.$part.json" "$asset.$part.json"
   done
   cosign verify-blob --bundle "$asset.sigstore.json" \
     --certificate-identity "https://github.com/$repo/.github/workflows/release.yml@refs/heads/main" \

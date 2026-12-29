@@ -250,7 +250,10 @@ while [ $# -gt 0 ]; do
  shift
 done
 echo "$url" >> "$HOME/requests"
-if [ "${url##*/}" = latest ]; then echo '{"tag_name":"v1.2.3"}'; exit; fi
+if [ "${url##*/}" = latest ]; then
+ printf '{"tag_name":"%s"}\n' "${LATEST_TAG-v1.2.3}"
+ exit
+fi
 cp "$FIXTURES/${url##*/}" "$output""#,
     );
 }
@@ -490,6 +493,17 @@ case "$1" in api) printf '%040d\n' 0;; *) echo 1;; esac"#,
             assert_eq!(file("calls"), "cosign\ncosign\n");
             assert!(!offline(root).arg("1.2.3").status().unwrap().success());
             assert_eq!(file("calls"), "cosign\ncosign\nminisign\n");
+            for tag in ["v0.12.0", "bumpthis-v0.12.0"] {
+                fs::remove_file(root.join("requests")).unwrap();
+                run(bumpthis_action(root, tag)
+                    .env("BUMPTHIS_ASSET_BASE_URL", "https://[fd00::1]/assets/"));
+                let urls = file("requests");
+                let prefix = format!("https://[fd00::1]/assets/{tag}/");
+                assert_eq!(urls.lines().count(), 4);
+                assert!(urls.lines().all(|url| url.starts_with(&prefix)), "{urls}");
+                assert!(urls.contains(".intoto.json") && urls.contains(".sigstore.json"));
+            }
+            assert_eq!(file("calls"), "cosign\ncosign\nminisign\ncosign\ncosign\n");
         } else {
             assert!(!history().status().unwrap().success());
             assert_eq!(file("calls"), "minisign\n");
@@ -734,6 +748,222 @@ fn main(){
     fs::copy(project.join("target/debug/minisign"), root.join("minisign")).unwrap();
 }
 
+fn action_step(root: &Path) -> Command {
+    let mut cmd = Command::new("bash");
+    cmd.current_dir(root)
+        .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
+        .env("HOME", root)
+        .env("FIXTURES", root.join("assets"))
+        .env("RUNNER_TEMP", root)
+        .env("GITHUB_ACTION_PATH", root.join("out"))
+        .env("GITHUB_PATH", root.join("path"))
+        .env("GITHUB_OUTPUT", root.join("output"));
+    cmd
+}
+
+fn bumpthis_action(root: &Path, tag: &str) -> Command {
+    let mut cmd = action_step(root);
+    cmd.env("RUNNER_OS", "Linux")
+        .env("RUNNER_ARCH", "X64")
+        .env("BUMPTHIS_COMMAND", "next")
+        .env("BUMPTHIS_VERSION", tag)
+        .arg("out/integrations/github/action.sh");
+    cmd
+}
+
+fn bumpthis_release(version: &str) -> tempfile::TempDir {
+    let tmp = tempdir().unwrap();
+    product_release(
+        tmp.path(),
+        "bumpthis",
+        version,
+        &format!("#!/bin/sh\necho 'bumpthis {version}'\n"),
+    );
+    verifier(tmp.path());
+    tmp
+}
+
+#[test]
+fn bumpthis_action_uses_the_runner_target() {
+    let tmp = bumpthis_release("1.2.3");
+    let root = tmp.path();
+    let requests = root.join("requests");
+    for (arch, expected, provider) in [
+        ("arm64", "aarch64", "GITEA"),
+        ("AARCH64", "aarch64", "GITHUB"),
+        ("X64", "x86_64", "GITHUB"),
+        ("amd64", "x86_64", "FORGEJO"),
+        ("x86_64", "x86_64", "GITHUB"),
+    ] {
+        run(bumpthis_action(root, "bumpthis-v1.2.3")
+            .env_remove("GITHUB_OUTPUT")
+            .env(format!("{provider}_OUTPUT"), root.join("output"))
+            .env(format!("{provider}_PATH"), root.join("path"))
+            .env("RUNNER_OS", "Linux")
+            .env("RUNNER_ARCH", arch));
+        let urls = fs::read_to_string(&requests).unwrap();
+        let asset = format!("/bumpthis-{expected}-unknown-linux-musl.tar.gz");
+        assert!(
+            urls.lines().any(|url| url.ends_with(&asset)),
+            "{arch}: {urls}"
+        );
+        fs::remove_file(&requests).unwrap();
+    }
+    tool(
+        &root.join("uname"),
+        r#"case "$1" in -s) echo Linux ;; -m) echo aarch64 ;; esac"#,
+    );
+    run(bumpthis_action(root, "bumpthis-v1.2.3")
+        .env_remove("RUNNER_OS")
+        .env_remove("RUNNER_ARCH"));
+    assert!(
+        fs::read_to_string(&requests)
+            .unwrap()
+            .contains("/bumpthis-aarch64-unknown-linux-musl.tar.gz")
+    );
+    fs::remove_file(&requests).unwrap();
+    for (os, arch) in [("Linux", "X86"), ("macOS", "X64"), ("Windows", "ARM64")] {
+        let out = bumpthis_action(root, "bumpthis-v1.2.3")
+            .env("RUNNER_OS", os)
+            .env("RUNNER_ARCH", arch)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && !requests.exists(),
+            "{os}/{arch}: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn bumpthis_action_keeps_the_requested_mirror_directory() {
+    let tmp = bumpthis_release("1.2.3");
+    let root = tmp.path();
+    let requests = root.join("requests");
+    for base in [
+        "https://[fd00::1]/assets/",
+        "https://mirror.example:8443/assets",
+    ] {
+        for tag in ["v1.2.3", "bumpthis-v1.2.3"] {
+            run(bumpthis_action(root, tag).env("BUMPTHIS_ASSET_BASE_URL", base));
+            let urls = fs::read_to_string(&requests).unwrap();
+            let prefix = format!("{}/{tag}/", base.trim_end_matches('/'));
+            assert_eq!(urls.lines().count(), 4);
+            assert!(urls.lines().all(|url| url.starts_with(&prefix)), "{urls}");
+            fs::remove_file(&requests).unwrap();
+        }
+    }
+    for bad in [
+        "https://user@mirror.example/assets",
+        "http://mirror.example",
+        "https://[fd00::1",
+        "https://mirror.example/path?query",
+        "https://mirror.example/#fragment",
+    ] {
+        let out = bumpthis_action(root, "v1.2.3")
+            .env("BUMPTHIS_ASSET_BASE_URL", bad)
+            .output()
+            .unwrap();
+        assert!(
+            !out.status.success() && !requests.exists(),
+            "{bad}: {out:?}"
+        );
+    }
+}
+
+#[test]
+fn bumpthis_action_requires_an_exact_tag_before_release_selection() {
+    let tmp = bumpthis_release("1.2.3-rc.1");
+    let root = tmp.path();
+    for tag in ["v1.2.3-rc.1", "bumpthis-v1.2.3-rc.1"] {
+        run(&mut bumpthis_action(root, tag));
+    }
+    let requests = root.join("requests");
+    fs::remove_file(&requests).unwrap();
+    for tag in [
+        "latest",
+        "1.2.3-rc.1",
+        "bumpthis-vv1.2.3-rc.1",
+        "v1.2.3-rc..1",
+        "v01.2.3",
+        "v1.2.3-01",
+    ] {
+        let out = bumpthis_action(root, tag).output().unwrap();
+        assert!(
+            !out.status.success() && !requests.exists(),
+            "{tag}: {out:?}"
+        );
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("exact CLI release tag"),
+            "{tag}: {out:?}"
+        );
+    }
+    // A valid tag with build metadata still needs an exact listed release.
+    let out = bumpthis_action(root, "v1.2.3-rc.1+build.007")
+        .output()
+        .unwrap();
+    assert!(!out.status.success() && !requests.exists());
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("unlisted release"),
+        "{out:?}"
+    );
+}
+
+#[test]
+fn bumpthis_installer_matches_one_exact_release_selector() {
+    let tmp = bumpthis_release("1.2.3");
+    let root = tmp.path();
+    tool(&root.join("cosign"), "exit 1");
+    let requests = root.join("requests");
+    for version in ["1.2.3", "0.12.0"] {
+        for tag in [
+            format!("bumpthis-vv{version}"),
+            format!("bumpthis-v{version}\n"),
+            format!("bumpthis-v{version}-rc..1"),
+            format!("vv{version}"),
+            format!("bumpthis-bumpthis-v{version}"),
+        ] {
+            for latest in [false, true] {
+                fs::write(&requests, "").unwrap();
+                let mut cmd = offline(root);
+                let expected = if latest {
+                    cmd.env("LATEST_TAG", tag.replace('\n', "\\n"));
+                    "https://api.github.com/repos/kirchDev/bumpthis/releases/latest\n"
+                } else {
+                    cmd.args(["--version", &tag]);
+                    ""
+                };
+                let out = cmd.output().unwrap();
+                let urls = fs::read_to_string(&requests).unwrap();
+                assert!(!out.status.success(), "{tag:?} latest={latest}: {out:?}");
+                assert_eq!(urls, expected, "{tag:?} latest={latest}");
+            }
+        }
+    }
+    fs::remove_file(&requests).unwrap();
+    for selector in [
+        "1.2.3",
+        "v1.2.3",
+        "bumpthis-1.2.3",
+        "bumpthis-v1.2.3",
+        "latest",
+    ] {
+        run(offline(root).env("LATEST_TAG", "bumpthis-v1.2.3").args([
+            "--version",
+            selector,
+            "--dir",
+            selector,
+        ]));
+        let urls = fs::read_to_string(&requests).unwrap();
+        assert_eq!(
+            urls.matches("/releases/latest").count(),
+            usize::from(selector == "latest")
+        );
+        assert_eq!(urls.matches("/download/bumpthis-v1.2.3/").count(), 4);
+        fs::remove_file(&requests).unwrap();
+    }
+}
+
 #[test]
 fn product_action_steps() {
     for bin in ["gitignore-sync", "bumpthis", "forgemap"] {
@@ -769,18 +999,7 @@ test "$1 $2" = "check --" && test "$3" = "my repo"
         let stage = root.join("out");
         let text = fs::read_to_string(stage.join("action.yml")).unwrap();
         let output = root.join("output");
-        let step = || {
-            let mut cmd = Command::new("bash");
-            cmd.current_dir(root)
-                .env("PATH", format!("{}:/usr/bin:/bin", root.display()))
-                .env("HOME", root)
-                .env("FIXTURES", root.join("assets"))
-                .env("RUNNER_TEMP", root)
-                .env("GITHUB_ACTION_PATH", &stage)
-                .env("GITHUB_PATH", root.join("path"))
-                .env("GITHUB_OUTPUT", &output);
-            cmd
-        };
+        let step = || action_step(root);
         if bin == "bumpthis" {
             for key in [
                 "asset-base-url",
@@ -796,11 +1015,9 @@ test "$1 $2" = "check --" && test "$3" = "my repo"
             }
             let action = stage.join("integrations/github/action.sh");
             for default in ["legacy", "v1"] {
-                run(step()
+                run(bumpthis_action(root, "bumpthis-v1.2.3")
                     .env("DEFAULT_SCHEMA", default)
-                    .env("BUMPTHIS_VERSION", "bumpthis-v1.2.3")
-                    .env("BUMPTHIS_COMMAND", "next --all")
-                    .arg(&action));
+                    .env("BUMPTHIS_COMMAND", "next --all"));
             }
             assert_eq!(
                 fs::read_to_string(&output).unwrap(),

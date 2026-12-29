@@ -159,7 +159,8 @@ pubkey = "{key}"
 
     pub fn installer(&self, key: &str) -> String {
         let mut defaults = "";
-        let mut normalize = "";
+        let mut platform = "$(uname -s):$(uname -m)";
+        let mut normalize = r#"version=${version#"$prefix"}"#;
         let mut legacy = "";
         let mut reported = "$bin $version";
         let history = match (self.repository.as_str(), self.bin.as_str()) {
@@ -179,7 +180,14 @@ alias=gis"#;
             }
             ("kirchDev/bumpthis", "bumpthis") => {
                 defaults = "base=${BUMPTHIS_ASSET_BASE_URL:-$base}";
-                normalize = "version=${version#v}";
+                platform = "${_ZUNDER_BUMPTHIS_PLATFORM:-$(uname -s):$(uname -m)}";
+                // Action mirrors use the requested directory. Signatures and receipts use the product tag.
+                normalize = r#"if [ -n "${_ZUNDER_BUMPTHIS_PLATFORM:-}" ]; then download_tag=$version; fi
+case $version in
+  "$prefix"*) version=${version#"$prefix"} ;;
+  bumpthis-*) version=${version#bumpthis-} ;;
+  v*) version=${version#v} ;;
+esac"#;
                 legacy = include_str!("../templates/sigstore.sh.in");
                 "  0.1.0|0.2.0|0.3.0|0.4.0|0.5.0|0.6.0|0.6.1|0.6.2|0.6.3|0.6.4|0.6.5|0.6.6|0.6.7|0.6.8|0.7.0|0.7.1|0.8.0|0.9.0|0.10.0|0.11.0|0.12.0) profile=sigstore ;;"
             }
@@ -192,6 +200,7 @@ alias=gis"#;
             .replace("@key@", key)
             .replace("@version@", &self.version)
             .replace("@defaults@", defaults)
+            .replace("@platform@", platform)
             .replace("@normalize@", normalize)
             .replace("@history@", history)
             .replace("@legacy@", legacy)

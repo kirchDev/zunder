@@ -1,6 +1,17 @@
 install_release() {
   local root=${GITHUB_ACTION_PATH:-${FORGEJO_ACTION_PATH:-$GITEA_ACTION_PATH}}
-  [[ $BUMPTHIS_VERSION =~ ^(bumpthis-)?v[0-9]+[.][0-9]+[.][0-9]+(-[0-9A-Za-z.-]+)?$ ]] || fail "expected an exact CLI release tag"
-  [[ -z ${BUMPTHIS_ASSET_BASE_URL:-} || $BUMPTHIS_ASSET_BASE_URL =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[^?#[:space:]]*)?$ ]] || fail "invalid HTTPS asset-base-url"
-  sh "$root/install.sh" --version "$BUMPTHIS_VERSION" --dir "$1"
+  local number='(0|[1-9][0-9]*)' build='[0-9A-Za-z-]+'
+  local pre="($number|[0-9A-Za-z-]*[A-Za-z-][0-9A-Za-z-]*)"
+  local semver="^(bumpthis-)?v$number[.]$number[.]$number(-$pre([.]$pre)*)?([+]$build([.]$build)*)?$"
+  [[ $BUMPTHIS_VERSION =~ $semver ]] || fail "expected an exact CLI release tag"
+  local host='(\[[[:xdigit:].]*:[[:xdigit:].:]*\]|[a-zA-Z0-9.-]+)'
+  [[ -z ${BUMPTHIS_ASSET_BASE_URL:-} || $BUMPTHIS_ASSET_BASE_URL =~ ^https://$host(:[0-9]+)?(/[^?#[:space:]]*)?$ ]] || fail "invalid HTTPS asset-base-url"
+  local system=${RUNNER_OS:-$(uname -s)} machine=${RUNNER_ARCH:-$(uname -m)} arch
+  [[ ${system,,} == linux ]] || fail "unsupported runner $system/$machine"
+  case ${machine,,} in
+    x64|amd64|x86_64) arch=x86_64 ;;
+    arm64|aarch64) arch=aarch64 ;;
+    *) fail "unsupported runner $system/$machine" ;;
+  esac
+  _ZUNDER_BUMPTHIS_PLATFORM=Linux:$arch sh "$root/install.sh" --version "$BUMPTHIS_VERSION" --dir "$1"
 }
