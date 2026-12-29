@@ -18,3 +18,10 @@ windows-sys = { version = "0.101", features = [
   "Win32_Storage_FileSystem",
   "Win32_System_Pipes"
 ] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[test]]
+name = "ownership"
+harness = false
