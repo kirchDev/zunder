@@ -173,7 +173,7 @@ impl Case {
         if !self.stdin.is_empty() || !self.expected.changes.is_empty() || self.timeout.is_zero() {
             return Err(self.failure("example", Fault::Input));
         }
-        let dir = tempfile::tempdir().map_err(|e| self.failure("setup", e.into()))?;
+        let dir = self.fixture_dir()?;
         self.observe(&dir.path().join("case"), binary, false)
             .and_then(|capture| self.expected.check(&self.files, capture, None))
             .map_err(|e| self.failure("example", e))?;
@@ -214,16 +214,15 @@ impl Case {
         approved: Option<&[u8]>,
         legacy: bool,
     ) -> Result<(), Failure> {
-        if self.env.contains_key("XDG_CACHE_HOME")
-            || self
-                .expected
-                .changes
-                .iter()
-                .any(|(path, after)| self.files.get(path) == after.as_ref())
+        if self
+            .expected
+            .changes
+            .iter()
+            .any(|(path, after)| self.files.get(path) == after.as_ref())
         {
             return Err(self.failure("setup", Fault::Input));
         }
-        let dir = tempfile::tempdir().map_err(|e| self.failure("setup", e.into()))?;
+        let dir = self.fixture_dir()?;
         for (side, path, change, select) in [
             ("reference", reference, None, false),
             ("candidate", candidate, approved, legacy),
@@ -236,6 +235,13 @@ impl Case {
         }
         Ok(())
     }
+    fn fixture_dir(&self) -> Result<tempfile::TempDir, Failure> {
+        if self.env.contains_key("XDG_CACHE_HOME") {
+            return Err(self.failure("setup", Fault::Input));
+        }
+        tempfile::tempdir().map_err(|e| self.failure("setup", e.into()))
+    }
+
     fn observe(&self, dir: &Path, path: &Path, legacy: bool) -> Result<Capture, Fault> {
         fs::create_dir(dir)?;
         let repo = dir.join("repo");

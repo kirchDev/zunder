@@ -60,6 +60,16 @@ fn main() {
     assert!(check("`demo read x --old`").is_err());
     assert!(!count.exists());
     let approved = check("`demo read 'two words'` `demo read 'two words'`").unwrap();
+    entry.env.insert(
+        "XDG_CACHE_HOME".into(),
+        tmp.path().join("shared").to_str().unwrap().into(),
+    );
+    assert_eq!(
+        entry.run_read_only(&bin, &approved).unwrap_err().fault,
+        Fault::Input
+    );
+    assert!(!count.exists());
+    entry.env.remove("XDG_CACHE_HOME");
     assert!(entry.run_read_only(&bin, &approved).unwrap());
     assert_eq!(fs::read(&count).unwrap(), b"x");
     let mut wrong = Case::new(
