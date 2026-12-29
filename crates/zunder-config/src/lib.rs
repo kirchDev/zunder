@@ -25,6 +25,15 @@ pub trait Config: DeserializeOwned + Serialize + schemars::JsonSchema {
     type Trust;
     fn trust(&self, source: Source, file: Option<&Path>, key: &[String]) -> Self::Trust;
     fn valid(&self) -> bool;
+
+    /// Whether this value contains map entries that serialization hides.
+    /// Return a typed answer when both empty and populated maps are hidden
+    /// or when decoding a second in-memory value would have side effects.
+    /// By default the reporter checks skipped map defaults against empty maps.
+    fn has_hidden_map_entries(&self) -> Option<bool> {
+        None
+    }
+
     /// Construct a public example without reading live settings or secrets.
     fn starter() -> Self;
 }
@@ -202,7 +211,7 @@ impl<C: Config> Loader<C> {
         flag: Option<&Path>,
         parents: &[&[&str]],
     ) -> Result<Loaded<C>, Diagnostic> {
-        self.load_for_report(flag, parents)
+        self.load_selected(flag, parents, false)
             .map(|(loaded, _)| loaded)
     }
 
@@ -215,21 +224,31 @@ impl<C: Config> Loader<C> {
         flag: Option<&Path>,
         parents: &[&[&str]],
     ) -> Result<(Loaded<C>, bool), Diagnostic> {
+        self.load_selected(flag, parents, true)
+    }
+
+    fn load_selected(
+        &self,
+        flag: Option<&Path>,
+        parents: &[&[&str]],
+        report: bool,
+    ) -> Result<(Loaded<C>, bool), Diagnostic> {
         match self.discover(flag)? {
-            Some((source, path)) => Self::read(source, &path, parents),
-            None => decode("", Source::Default, None, parents),
+            Some((source, path)) => Self::read(source, &path, parents, report),
+            None => decode("", Source::Default, None, parents, report),
         }
     }
 
     pub fn validate(&self, flag: Option<&Path>) -> Result<Loaded<C>, Diagnostic> {
         let (source, path) = self.discover(flag)?.ok_or_else(missing)?;
-        Self::read(source, &path, &[]).map(|(loaded, _)| loaded)
+        Self::read(source, &path, &[], false).map(|(loaded, _)| loaded)
     }
 
     fn read(
         source: Source,
         path: &Path,
         parents: &[&[&str]],
+        report: bool,
     ) -> Result<(Loaded<C>, bool), Diagnostic> {
         let error = || {
             Diagnostic::new(
@@ -249,7 +268,7 @@ impl<C: Config> Loader<C> {
         }
         let mut text = String::new();
         std::io::Read::read_to_string(&mut file, &mut text).map_err(|_| error())?;
-        decode(&text, source, Some(path), parents)
+        decode(&text, source, Some(path), parents, report)
     }
 }
 
@@ -258,6 +277,7 @@ fn decode<C: Config>(
     source: Source,
     file: Option<&Path>,
     parents: &[&[&str]],
+    report: bool,
 ) -> Result<(Loaded<C>, bool), Diagnostic> {
     // Parser errors can contain the entire input, including credentials.
     let error = || {
@@ -316,7 +336,7 @@ fn decode<C: Config>(
     // the serialized value. Only recover paths declared by the input type.
     for &key in parents {
         let path: Vec<_> = key.iter().map(|name| name.to_string()).collect();
-        if !shape.declares(key) {
+        if shape.property(key).is_none() {
             // A runtime map entry may have an origin but is never a static key.
             loaded.origins.remove(&path);
             continue;
@@ -324,11 +344,14 @@ fn decode<C: Config>(
         if loaded.origins.contains_key(&path) {
             continue;
         }
-        if has_field(&raw, key) {
+        if field(&raw, key).is_some() {
             loaded.record_origin(path, source, file);
         } else {
             loaded.record_origin(path, Source::Default, None);
         }
+    }
+    if !report {
+        return Ok((loaded, false));
     }
     // Serialization can skip an explicitly supplied map that equals its
     // default. Check the original names too, without turning ignored fields
@@ -337,7 +360,11 @@ fn decode<C: Config>(
         .origins
         .keys()
         .any(|path| !path.is_empty() && !parents.iter().any(|key| path.as_slice() == *key))
-        || has_unlisted_input(&raw, &mut Vec::new(), parents);
+        || has_unlisted_input(&raw, &mut Vec::new(), parents)
+        || loaded
+            .value
+            .has_hidden_map_entries()
+            .unwrap_or_else(|| shape.hidden_map_entries::<C>(&raw, &effective, &mut Vec::new()));
     Ok((loaded, omitted))
 }
 
@@ -408,16 +435,83 @@ impl<'a> Shape<'a> {
             .and_then(|pointer| self.root.pointer(pointer))
     }
 
-    fn declares(&self, path: &[&str]) -> bool {
-        let Some((name, rest)) = path.split_first() else {
-            return false;
-        };
+    fn property(&self, path: &[&str]) -> Option<Self> {
+        let (name, rest) = path.split_first()?;
         let fields = self
             .nodes
             .iter()
             .filter_map(|node| node["properties"].get(*name));
         let child = Self::new(self.root, fields);
-        !child.nodes.is_empty() && (rest.is_empty() || child.declares(rest))
+        if rest.is_empty() {
+            (!child.nodes.is_empty()).then_some(child)
+        } else {
+            child.property(rest)
+        }
+    }
+
+    // A map can be private itself. Only follow declared fields under
+    // present sections, irrespective of the keys selected for display.
+    fn hidden_map_entries<C: Config>(
+        &self,
+        raw: &Value,
+        effective: &Value,
+        path: &mut Vec<&'a str>,
+    ) -> bool {
+        let Value::Map(fields) = unwrapped(effective) else {
+            return false;
+        };
+        self.nodes
+            .iter()
+            .filter_map(|node| node["properties"].as_object())
+            .flat_map(|props| props.keys())
+            .any(|name| {
+                let Some(child) = self.property(&[name]) else {
+                    return false;
+                };
+                path.push(name);
+                let omitted = match fields.get(&Value::String(name.clone())) {
+                    Some(value) => child.hidden_map_entries::<C>(raw, value, path),
+                    None => field(raw, path).is_none() && child.populated_default::<C>(raw, path),
+                };
+                path.pop();
+                omitted
+            })
+    }
+
+    fn populated_default<C: Config>(&self, raw: &Value, path: &[&str]) -> bool {
+        if !self.nodes.iter().any(|node| {
+            Self::has_type(node, "object")
+                && node
+                    .get("additionalProperties")
+                    .is_some_and(|more| more != false)
+        }) {
+            return false;
+        }
+
+        // A skipped default is missing from both the input and the schema's
+        // default annotation. If the empty alternatives would be visible,
+        // the missing field must contain entries. Never use these comparisons
+        // for validation, trust, file access or the loaded value.
+        let visible = |replacement| {
+            let mut input = raw.clone();
+            let mut slot = &mut input;
+            for &name in path {
+                let Value::Map(fields) = slot else {
+                    return false;
+                };
+                slot = fields
+                    .entry(Value::String(name.into()))
+                    .or_insert_with(|| Value::Map(BTreeMap::new()));
+            }
+            *slot = replacement;
+            input
+                .deserialize_into::<C>()
+                .ok()
+                .and_then(|value| serde_value::to_value(value).ok())
+                .is_some_and(|output| field(&output, path).is_some())
+        };
+        let nullable = self.nodes.iter().any(|node| Self::has_type(node, "null"));
+        (!nullable || visible(Value::Unit)) && visible(Value::Map(BTreeMap::new()))
     }
 
     fn has_type(node: &Json, kind: &str) -> bool {
@@ -492,17 +586,14 @@ fn unwrapped(mut value: &Value) -> &Value {
     value
 }
 
-fn has_field(mut value: &Value, path: &[&str]) -> bool {
+fn field<'a>(mut value: &'a Value, path: &[&str]) -> Option<&'a Value> {
     for name in path {
         let Value::Map(fields) = unwrapped(value) else {
-            return false;
+            return None;
         };
-        let Some(child) = fields.get(&Value::String(name.to_string())) else {
-            return false;
-        };
-        value = child;
+        value = fields.get(&Value::String(name.to_string()))?;
     }
-    true
+    Some(unwrapped(value))
 }
 
 fn missing() -> Diagnostic {
@@ -577,7 +668,7 @@ impl<C: Config> Loader<C> {
         };
         let dir = target.parent().ok_or_else(error)?;
         let text = toml::to_string_pretty(&C::starter()).map_err(|_| error())?;
-        decode::<C>(&text, Source::Flag, Some(&target), &[])?;
+        decode::<C>(&text, Source::Flag, Some(&target), &[], false)?;
         let mut stage = tempfile::NamedTempFile::new_in(dir).map_err(|_| error())?;
         stage.write_all(text.as_bytes()).map_err(|_| error())?;
         stage.as_file().sync_all().map_err(|_| error())?;

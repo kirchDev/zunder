@@ -41,6 +41,18 @@ the parent while an absent child keeps its own default origin.
 `load_for_report` also returns an omission flag. It accounts for explicit
 map entries even when `skip_serializing_if` hides the populated map.
 
+A map supplied by the tool's defaults can disappear from both the input
+and the serialized value. For a declared map under a present section, the
+reporter checks whether an empty map would remain visible. For optional
+maps it checks `null` too. These comparisons decode in-memory copies.
+They never reread the file, validate substitute values or assign trust.
+
+If serialization hides both empty and populated maps, or if your decoder
+has side effects, implement `Config::has_hidden_map_entries`. Return
+`Some(true)` when the loaded value contains hidden entries and `Some(false)`
+when it does not. This avoids the comparisons. The flag carries no names
+or values. Ordinary loads and validation always skip these comparisons.
+
 For an untagged choice between a struct and a list, keep nonempty lists
 visible during serialization. Serde can decode a sequence as a positional
 struct if an item fails to load. When serialization hides the selected

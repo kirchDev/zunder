@@ -134,8 +134,9 @@ impl Config for HostConfig {
 }
 
 #[test]
-fn explicit_map_entries_are_omitted_even_when_serialization_skips_the_map() {
+fn report_omissions_include_populated_maps_hidden_by_serialization() {
     let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
     let build = release();
     let app = || {
         sample(Info::new(&build).config(
@@ -144,15 +145,46 @@ fn explicit_map_entries_are_omitted_even_when_serialization_skips_the_map() {
             |trusted| if *trusted { "trusted" } else { "untrusted" },
         ))
     };
-    for (input, omitted) in [
-        ("[hosts]", false),
-        ("[hosts]\nPRIVATE_HOST = 'PRIVATE_ADDRESS'", true),
-        ("[hosts]\nPRIVATE_HOST = 'PRIVATE_OTHER'", true),
+    for (input, omitted, jobs, hosts) in [
+        (None, true, "default", "default"),
+        (Some(("PRIVATE.toml", "")), true, "default", "default"),
+        (Some(("PRIVATE.json", "{}")), true, "default", "default"),
+        (Some(("PRIVATE.yaml", "jobs: 0")), true, "flag", "default"),
+        (Some(("PRIVATE.toml", "[hosts]")), false, "default", "flag"),
+        (
+            Some(("PRIVATE.toml", "[hosts]\nPRIVATE_HOST = 'PRIVATE_ADDRESS'")),
+            true,
+            "default",
+            "flag",
+        ),
+        (
+            Some(("PRIVATE.toml", "[hosts]\nPRIVATE_HOST = 'PRIVATE_OTHER'")),
+            true,
+            "default",
+            "flag",
+        ),
     ] {
-        fs::write(dir.path().join("PRIVATE.toml"), input).unwrap();
-        let args = ["sample", "info", "--config=PRIVATE.toml", "-vv"];
+        let mut args = vec!["sample", "info", "-vv"];
+        let path = input.map(|(file, text)| {
+            let path = dir.path().join(file);
+            fs::write(&path, text).unwrap();
+            args.extend(["--config", file]);
+            path
+        });
+        let config = Loader::<HostConfig>::new(dir.path())
+            .load(path.as_deref())
+            .unwrap();
+        assert_eq!(!config.value.hosts.is_empty(), omitted);
+        let trust = |source: &str| {
+            if source == "default" {
+                "trusted"
+            } else {
+                "untrusted"
+            }
+        };
         let (human, err) = capture(app(), &args, 0);
-        assert!(err.is_empty() && human.contains("hosts: flag (untrusted)"));
+        assert!(err.is_empty());
+        assert!(human.contains(&format!("hosts: {hosts} ({})", trust(hosts))));
         assert_eq!(human.contains("omitted"), omitted);
         let json = capture(app(), &[&args[..], &["--json"]].concat(), 0);
         assert_eq!(
@@ -165,13 +197,42 @@ fn explicit_map_entries_are_omitted_even_when_serialization_skips_the_map() {
             doc["data"]["config"],
             json!({
                 "keys": [
-                    {"key":"jobs", "source":"default", "trust":"trusted"},
-                    {"key":"hosts", "source":"flag", "trust":"untrusted"}
+                    {"key":"jobs", "source":jobs, "trust":trust(jobs)},
+                    {"key":"hosts", "source":hosts, "trust":trust(hosts)}
                 ],
                 "omitted":omitted
             })
         );
     }
+}
+
+#[test]
+fn omissions_do_not_depend_on_disclosing_the_map_name() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let build = release();
+    let app = || {
+        sample(Info::new(&build).config(
+            Loader::<HostConfig>::new(dir.path()),
+            &[&["jobs"]],
+            |_| "trusted",
+        ))
+    };
+    let (human, err) = capture(app(), &["sample", "info"], 0);
+    assert!(err.is_empty() && human.contains("omitted") && !human.contains("hosts"));
+    let json = capture(app(), &["sample", "info", "--json"], 0);
+    assert_eq!(
+        json,
+        capture(app(), &["sample", "info", "--format=json"], 0)
+    );
+    let doc: Value = serde_json::from_str(&json.0).unwrap();
+    assert_eq!(
+        doc["data"]["config"],
+        json!({
+            "keys": [{"key":"jobs", "source":"default", "trust":"trusted"}],
+            "omitted":true
+        })
+    );
 }
 
 fn empty_server(server: &Option<Server>) -> bool {

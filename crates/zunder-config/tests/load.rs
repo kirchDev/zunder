@@ -414,3 +414,80 @@ fn yaml_field_indices_cannot_supply_trusted_defaults() {
         }
     }
 }
+
+#[test]
+fn report_distinguishes_empty_maps_absent_sections_and_hidden_entries() {
+    use serde::{Deserialize, Serialize};
+    use std::{collections::BTreeMap, path::Path};
+    use zunder_config::Config;
+
+    type Hosts = BTreeMap<String, String>;
+
+    #[derive(Deserialize, Serialize, schemars::JsonSchema)]
+    struct Local {
+        #[serde(default = "defaults", skip_serializing)]
+        hosts: Hosts,
+    }
+
+    fn defaults() -> Hosts {
+        Hosts::from([("PRIVATE_HOST".into(), "PRIVATE_ADDRESS".into())])
+    }
+
+    #[derive(Default, Deserialize, Serialize, schemars::JsonSchema)]
+    #[serde(default)]
+    struct Settings {
+        #[serde(skip_serializing_if = "Hosts::is_empty")]
+        empty: Hosts,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        optional: Option<Hosts>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        local: Option<Local>,
+    }
+
+    impl Config for Settings {
+        const FILES: &'static [&'static str] = Sample::FILES;
+        const ENV: &'static str = Sample::ENV;
+        const XDG_DIR: &'static str = Sample::XDG_DIR;
+        type Trust = bool;
+
+        fn trust(&self, source: Source, _: Option<&Path>, _: &[String]) -> bool {
+            source == Source::Default
+        }
+        fn valid(&self) -> bool {
+            true
+        }
+        fn has_hidden_map_entries(&self) -> Option<bool> {
+            // Local never serializes hosts, including the empty map.
+            self.local.as_ref().map(|local| !local.hosts.is_empty())
+        }
+        fn starter() -> Self {
+            Self::default()
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let loader = Loader::<Settings>::new(dir.path());
+    let path = dir.path().join("input.toml");
+    let keys: &[&[&str]] = &[&["empty"], &["optional"], &["local"], &["local", "hosts"]];
+    for (input, omitted, source) in [
+        ("", false, Source::Default),
+        ("optional = {}", false, Source::Default),
+        ("[local]", true, Source::Default),
+        ("[local.hosts]", false, Source::Flag),
+        ("[local.hosts]\nname = 'address'", true, Source::Flag),
+        (
+            "[empty]\nname = 'address'\n[local.hosts]",
+            true,
+            Source::Flag,
+        ),
+    ] {
+        fs::write(&path, input).unwrap();
+        let (loaded, hidden) = loader.load_for_report(Some(&path), keys).unwrap();
+        assert_eq!(hidden, omitted, "{input}");
+        let origin = loaded.origin(&["local", "hosts"]).unwrap();
+        assert_eq!(origin.source, source);
+        assert_eq!(origin.trust, source == Source::Default);
+        assert!(loaded.origin(&["local", "hosts", "PRIVATE_HOST"]).is_none());
+        assert_eq!(fs::read_to_string(&path).unwrap(), input);
+    }
+}
