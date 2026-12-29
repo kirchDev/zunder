@@ -532,3 +532,46 @@ fn undecodable_outputs_do_not_hide_other_conflicts() {
     run(&path, &["sync"], 0);
     assert!(release_gate(&path));
 }
+
+#[test]
+fn command_status_survives_closed_pipes() {
+    fn closed_pipe() -> std::process::Stdio {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        writer.into()
+    }
+
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let check = |command: &str, code| {
+        let status = Command::new(env!("CARGO_BIN_EXE_zunder"))
+            .arg(command)
+            .arg(&path)
+            .stdout(closed_pipe())
+            .stderr(closed_pipe())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(code), "{command}");
+    };
+    check("status", 0);
+    check("new", 2);
+    edit(path.join("Cargo.toml"), "env = \"DEMO\"", "env = \"NEXT\"");
+    check("status", 1);
+    check("sync", 0);
+    run(&path, &["status"], 0);
+
+    for command in ["status", "--help"] {
+        // An unconnected datagram socket rejects writes without a broken pipe.
+        let socket = std::os::unix::net::UnixDatagram::unbound().unwrap();
+        let fd: std::os::fd::OwnedFd = socket.into();
+        let status = Command::new(env!("CARGO_BIN_EXE_zunder"))
+            .current_dir(&path)
+            .arg(command)
+            .stdout(fd)
+            .stderr(std::process::Stdio::null())
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(2), "{command}");
+    }
+}

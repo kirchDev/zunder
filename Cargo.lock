@@ -1585,6 +1585,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml",
+ "zunder-term",
  "zunder-testing",
  "zunder-update",
 ]

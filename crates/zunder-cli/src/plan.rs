@@ -346,25 +346,25 @@ impl Plan {
         self.record(path, file, Some(next));
     }
 
-    pub fn report(&self) -> bool {
+    pub fn report(&self, out: &mut crate::Output) -> io::Result<bool> {
         if !self.signing {
-            println!("signing incomplete");
+            out.write_all(b"signing incomplete\n")?;
         }
         for change in &self.changes {
-            println!("change {change}");
+            out.write_all(format!("change {change}\n").as_bytes())?;
         }
         for conflict in &self.conflicts {
-            println!("conflict {conflict}");
+            out.write_all(format!("conflict {conflict}\n").as_bytes())?;
         }
         if self.changes.is_empty() && self.conflicts.is_empty() {
-            println!("current");
-            return false;
+            out.write_all(b"current\n")?;
+            return Ok(false);
         }
-        true
+        Ok(true)
     }
 
-    pub fn apply(&self, root: &Path) -> io::Result<bool> {
-        self.report();
+    pub fn apply(&self, root: &Path, out: &mut crate::Output) -> io::Result<bool> {
+        self.report(out)?;
         if !self.conflicts.is_empty() {
             return Ok(true);
         }

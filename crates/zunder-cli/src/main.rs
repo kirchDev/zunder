@@ -1,6 +1,9 @@
 #![forbid(unsafe_code)]
 use clap::{Parser, Subcommand};
 use std::{io, path::PathBuf, process::ExitCode};
+use zunder_term::{CheckedWriter, Stream};
+
+type Output = CheckedWriter<io::StdoutLock<'static>>;
 
 mod destination;
 mod plan;
@@ -36,24 +39,31 @@ enum Operation {
 }
 
 fn execute(op: Operation) -> io::Result<bool> {
+    let mut out = CheckedWriter::new(Stream::Stdout, io::stdout().lock());
+    let result = run(op, &mut out);
+    out.flush()?;
+    result
+}
+
+fn run(op: Operation, out: &mut Output) -> io::Result<bool> {
     match op {
         Operation::Status { path } => {
             let _lock = destination::existing(&path, true)?;
             if transaction::pending(&path)? {
-                println!("pending recovery: run sync");
+                out.write_all(b"pending recovery: run sync\n")?;
                 return Ok(true);
             }
-            let drift = plan::Plan::read(&path)?.report();
-            Ok(policy(&path)? || drift)
+            let drift = plan::Plan::read(&path)?.report(out)?;
+            Ok(policy(&path, out)? || drift)
         }
         Operation::Sync { path } => {
             let _lock = destination::existing(&path, false)?;
             if transaction::pending(&path)? {
                 transaction::recover(&path)?;
-                println!("restored previous files; run sync again");
+                out.write_all(b"restored previous files; run sync again\n")?;
                 return Ok(true);
             }
-            plan::Plan::read(&path)?.apply(&path)
+            plan::Plan::read(&path)?.apply(&path, out)
         }
         Operation::New { path, public_key } => {
             let name = path
@@ -63,7 +73,7 @@ fn execute(op: Operation) -> io::Result<bool> {
             product::validate_new(name, public_key.as_deref())?;
             destination::create(&path, name, |path| {
                 scaffold::materialize(path, name, public_key.as_deref())?;
-                if plan::Plan::read(path)?.apply(path)? {
+                if plan::Plan::read(path)?.apply(path, out)? {
                     return Err(io::Error::other("inconsistent scaffold"));
                 }
                 Ok(())
@@ -74,17 +84,31 @@ fn execute(op: Operation) -> io::Result<bool> {
 }
 
 fn main() -> ExitCode {
-    match execute(Cli::parse().command) {
+    let cli = match Cli::try_parse() {
+        Ok(cli) => cli,
+        Err(error) => {
+            if let Err(e) = error.print()
+                && e.kind() != io::ErrorKind::BrokenPipe
+            {
+                return ExitCode::from(2);
+            }
+            return ExitCode::from(error.exit_code() as u8);
+        }
+    };
+    match execute(cli.command) {
         Ok(findings) => ExitCode::from(u8::from(findings)),
         Err(error) => {
-            eprintln!("zunder: {error}");
+            let mut err = CheckedWriter::new(Stream::Stderr, io::stderr().lock());
+            let _ = err
+                .write_all(format!("zunder: {error}\n").as_bytes())
+                .and_then(|_| err.flush());
             ExitCode::from(2)
         }
     }
 }
 
 // Evaluate the bundled checker, never executable code from the inspected project.
-fn policy(path: &std::path::Path) -> io::Result<bool> {
+fn policy(path: &std::path::Path, out: &mut Output) -> io::Result<bool> {
     for file in [".claude/settings.json", ".codex/rules/default.rules"] {
         plan::read(path, file)?.ok_or_else(|| io::Error::other(format!("missing {file}")))?;
     }
@@ -104,7 +128,8 @@ fn policy(path: &std::path::Path) -> io::Result<bool> {
             "could not check policy files with Node 24",
         ));
     }
-    print!("{}{}", String::from_utf8_lossy(&output.stdout), problems);
+    out.write_all(&output.stdout)?;
+    out.write_all(&output.stderr)?;
     Ok(!output.status.success())
 }
 
