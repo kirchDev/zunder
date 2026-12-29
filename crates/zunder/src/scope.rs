@@ -171,10 +171,16 @@ impl<'a> Level<'a> {
         at_end.then_some(last)
     }
 
-    fn take_positional(&mut self, value: &OsStr, next: Option<ParsedArg<'_>>) -> bool {
+    fn take_positional(
+        &mut self,
+        value: &OsStr,
+        next: Option<ParsedArg<'_>>,
+        diagnostic_only: bool,
+    ) -> bool {
         let Some(mut arg) = self.positional() else {
-            // External commands own their entire tail.
-            return false;
+            // After a typo, keep looking for output options past stray values.
+            // An external command still owns its entire tail.
+            return diagnostic_only && !self.command.is_allow_external_subcommands_set();
         };
         if let Some(last) = self.final_positional(arg, next) {
             self.position += 1;
@@ -264,7 +270,8 @@ pub(crate) fn options(
                 break;
             }
             Word::Value => {
-                let more = level.take_positional(value, raw.peek(&cursor));
+                let more =
+                    level.take_positional(value, raw.peek(&cursor), diagnostic_only.is_some());
                 level.args.push(value.to_owned());
                 if !more {
                     break;

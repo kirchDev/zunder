@@ -4,7 +4,13 @@ use zunder_term::{Level, Reporter};
 
 #[derive(clap::Subcommand)]
 enum Tool {
-    Read { path: String },
+    Read {
+        path: String,
+    },
+    List {
+        #[arg(long)]
+        limit: Option<usize>,
+    },
 }
 
 const GIS: Palette = Palette {
@@ -30,7 +36,10 @@ fn human_fields_and_reporter_share_the_palette_only_for_human_output() {
         ("--json", false),
     ] {
         let (mut out, mut err, mut logs) = (Vec::new(), Vec::new(), Vec::new());
-        let status = App::new("gis", "1.0", |Tool::Read { path }, globals| {
+        let status = App::new("gis", "1.0", |tool, globals| {
+            let Tool::Read { path } = tool else {
+                panic!("expected read");
+            };
             let mut reporter = Reporter::new(&mut logs, globals.into()).unwrap();
             reporter.log(Level::Warn, "message").unwrap();
             let mark = globals.style(Stream::Stdout, Role::Accent, "gis");
@@ -206,10 +215,35 @@ fn unknown_flags_do_not_hide_explicit_output_options() {
 }
 
 #[test]
+fn unmatched_values_after_a_typo_do_not_hide_output_options() {
+    for command in [
+        &["gis", "list"][..],
+        &["gis", "more", "list"],
+        &["gis", "read", "path"],
+        &["gis", "more", "read", "path"],
+    ] {
+        for (selector, colored) in [
+            (&["--color=never"][..], false),
+            (&["--json"], false),
+            (&["--color", "always"], true),
+        ] {
+            let args = [command, &["--limt", "10"], selector].concat();
+            let (status, out, err) = capture(Some(GIS), &args);
+            assert_eq!(status, ExitCode::from(2));
+            assert!(out.is_empty());
+            assert!(err.contains("--limt"), "{err:?}");
+            assert_eq!(err.contains('\x1b'), colored, "{args:?} {err:?}");
+        }
+    }
+}
+
+#[test]
 fn option_like_data_after_unknown_flags_does_not_change_color() {
     for tail in [
         &["read", "--bad", "--", "--json"][..],
         &["pass", "--bad", "--value", "--color=never"],
+        &["pass", "--bad", "10", "--value", "--color=never"],
+        &["list", "--limt", "10", "--", "--json"],
         &["--bad", "plugin", "--json"],
     ] {
         let args = [&["gis", "--color=always"][..], tail].concat();
