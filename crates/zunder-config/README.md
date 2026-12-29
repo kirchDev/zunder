@@ -42,14 +42,17 @@ the parent while an absent child keeps its own default origin.
 map entries even when `skip_serializing_if` hides the populated map.
 
 A map supplied by the tool's defaults can disappear from both the input
-and the serialized value. For a declared map under a present section, the
-reporter checks whether an empty map would remain visible. For optional
-maps it checks `null` too. These comparisons decode in-memory copies.
-They never reread the file, validate substitute values or assign trust.
+and the serialized value. The reporter follows the schema through skipped
+sections, including private ones. It checks whether an empty map would
+make the map or an enclosing section visible. For a skipped optional map
+or section it also checks `null` to distinguish a populated default from
+an absent value. These comparisons decode in-memory copies. They never
+reread the file, validate substitute values or assign trust.
 
-If serialization hides both empty and populated maps, or if your decoder
-has side effects, implement `Config::has_hidden_map_entries`. Return
-`Some(true)` when the loaded value contains hidden entries and `Some(false)`
+Implement `Config::has_hidden_map_entries` if decoding has side effects
+or if serialization makes these cases indistinguishable. For example, a
+section might hide both absent and populated values, or skip all maps.
+Return `Some(true)` when the loaded value contains hidden entries and `Some(false)`
 when it does not. This avoids the comparisons. The flag carries no names
 or values. Ordinary loads and validation always skip these comparisons.
 

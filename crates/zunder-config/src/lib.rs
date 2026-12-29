@@ -364,7 +364,7 @@ fn decode<C: Config>(
         || loaded
             .value
             .has_hidden_map_entries()
-            .unwrap_or_else(|| shape.hidden_map_entries::<C>(&raw, &effective, &mut Vec::new()));
+            .unwrap_or_else(|| shape.hidden_map_entries::<C>(&raw, &effective, &mut Vec::new(), 0));
     Ok((loaded, omitted))
 }
 
@@ -449,69 +449,118 @@ impl<'a> Shape<'a> {
         }
     }
 
-    // A map can be private itself. Only follow declared fields under
-    // present sections, irrespective of the keys selected for display.
+    fn is_map(node: &Json) -> bool {
+        Self::has_type(node, "object")
+            && node
+                .get("additionalProperties")
+                .is_some_and(|more| more != false)
+    }
+
+    // Avoid decoding alternatives for skipped sections without any maps.
+    // Reuse expand's reference tracking so recursive schemas stay finite.
+    fn declares_map(&self) -> bool {
+        let mut reachable = Self {
+            root: self.root,
+            nodes: self.nodes.clone(),
+        };
+        let mut index = 0;
+        while let Some(&node) = reachable.nodes.get(index) {
+            if Self::is_map(node) {
+                return true;
+            }
+            if let Some(fields) = node["properties"].as_object() {
+                for child in fields.values() {
+                    reachable.expand(child);
+                }
+            }
+            index += 1;
+        }
+        false
+    }
+
+    // A whole section can be skipped along with the map it contains.
+    // Follow declared properties irrespective of the keys selected for display.
     fn hidden_map_entries<C: Config>(
         &self,
         raw: &Value,
         effective: &Value,
         path: &mut Vec<&'a str>,
+        known_depth: usize,
     ) -> bool {
-        let Value::Map(fields) = unwrapped(effective) else {
-            return false;
+        let known_depth = match field(effective, path).or_else(|| field(raw, path)) {
+            Some(Value::Map(_)) => path.len(),
+            Some(_) => return false,
+            None => {
+                if !self.declares_map() {
+                    return false;
+                }
+                // A synthetic child could make an absent option appear.
+                // Rule out null before descending into a skipped section.
+                if self.nodes.iter().any(|node| Self::has_type(node, "null"))
+                    && !Self::reveals::<C>(raw, effective, path, Value::Unit)
+                {
+                    return false;
+                }
+                if self.nodes.iter().any(|node| Self::is_map(node))
+                    && Self::reveals::<C>(raw, effective, path, Value::Map(BTreeMap::new()))
+                {
+                    return true;
+                }
+                known_depth
+            }
         };
         self.nodes
             .iter()
             .filter_map(|node| node["properties"].as_object())
             .flat_map(|props| props.keys())
             .any(|name| {
+                // A recursive schema can describe infinitely many paths.
+                // Revisit a property only while the data supports that depth.
+                if path[known_depth..]
+                    .iter()
+                    .any(|&key| std::ptr::eq(key, name.as_str()))
+                {
+                    return false;
+                }
                 let Some(child) = self.property(&[name]) else {
                     return false;
                 };
                 path.push(name);
-                let omitted = match fields.get(&Value::String(name.clone())) {
-                    Some(value) => child.hidden_map_entries::<C>(raw, value, path),
-                    None => field(raw, path).is_none() && child.populated_default::<C>(raw, path),
-                };
+                let omitted = child.hidden_map_entries::<C>(raw, effective, path, known_depth);
                 path.pop();
                 omitted
             })
     }
 
-    fn populated_default<C: Config>(&self, raw: &Value, path: &[&str]) -> bool {
-        if !self.nodes.iter().any(|node| {
-            Self::has_type(node, "object")
-                && node
-                    .get("additionalProperties")
-                    .is_some_and(|more| more != false)
-        }) {
-            return false;
+    // Only observe whether the replacement reveals a previously hidden
+    // path. Never validate it, assess its trust or return it to the caller.
+    fn reveals<C: Config>(
+        raw: &Value,
+        effective: &Value,
+        path: &[&str],
+        replacement: Value,
+    ) -> bool {
+        let mut input = raw.clone();
+        let mut slot = &mut input;
+        for &name in path {
+            let Value::Map(fields) = slot else {
+                return false;
+            };
+            slot = fields
+                .entry(Value::String(name.into()))
+                .or_insert_with(|| Value::Map(BTreeMap::new()));
         }
-
-        // A skipped default is missing from both the input and the schema's
-        // default annotation. If the empty alternatives would be visible,
-        // the missing field must contain entries. Never use these comparisons
-        // for validation, trust, file access or the loaded value.
-        let visible = |replacement| {
-            let mut input = raw.clone();
-            let mut slot = &mut input;
-            for &name in path {
-                let Value::Map(fields) = slot else {
-                    return false;
-                };
-                slot = fields
-                    .entry(Value::String(name.into()))
-                    .or_insert_with(|| Value::Map(BTreeMap::new()));
-            }
-            *slot = replacement;
-            input
-                .deserialize_into::<C>()
-                .ok()
-                .and_then(|value| serde_value::to_value(value).ok())
-                .is_some_and(|output| field(&output, path).is_some())
-        };
-        let nullable = self.nodes.iter().any(|node| Self::has_type(node, "null"));
-        (!nullable || visible(Value::Unit)) && visible(Value::Map(BTreeMap::new()))
+        *slot = replacement;
+        input
+            .deserialize_into::<C>()
+            .ok()
+            .and_then(|value| serde_value::to_value(value).ok())
+            .is_some_and(|output| {
+                (1..=path.len()).any(|n| {
+                    let prefix = &path[..n];
+                    field(effective, prefix).is_none() && field(&output, prefix).is_some()
+                })
+            })
     }
 
     fn has_type(node: &Json, kind: &str) -> bool {

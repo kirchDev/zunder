@@ -235,6 +235,86 @@ fn omissions_do_not_depend_on_disclosing_the_map_name() {
     );
 }
 
+#[test]
+fn report_finds_default_entries_beneath_a_skipped_section() {
+    #[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+    struct Profile {
+        #[serde(default = "HostConfig::starter", skip_serializing_if = "skip_server")]
+        server: HostConfig,
+    }
+
+    fn skip_server(server: &HostConfig) -> bool {
+        server.jobs == 0 && is_default_hosts(&server.hosts)
+    }
+
+    impl Config for Profile {
+        const FILES: &'static [&'static str] = Settings::FILES;
+        const ENV: &'static str = Settings::ENV;
+        const XDG_DIR: &'static str = Settings::XDG_DIR;
+        type Trust = bool;
+
+        fn trust(&self, source: Source, _: Option<&Path>, _: &[String]) -> bool {
+            source == Source::Default
+        }
+        fn valid(&self) -> bool {
+            true
+        }
+        fn starter() -> Self {
+            Self {
+                server: HostConfig::starter(),
+            }
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    let build = release();
+    let app = || {
+        sample(Info::new(&build).config(
+            Loader::<Profile>::new(dir.path()),
+            &[&["server"], &["server", "jobs"], &["server", "hosts"]],
+            |trusted| if *trusted { "trusted" } else { "untrusted" },
+        ))
+    };
+    for (input, omitted) in [
+        (None, true),
+        (Some(("PRIVATE.toml", "[server]")), true),
+        (Some(("PRIVATE.json", r#"{"server":{}}"#)), true),
+        (Some(("PRIVATE.yaml", "server: {}")), true),
+        (Some(("PRIVATE.toml", "[server.hosts]")), false),
+    ] {
+        let mut args = vec!["sample", "info", "-vv"];
+        if let Some((file, text)) = input {
+            fs::write(dir.path().join(file), text).unwrap();
+            args.extend(["--config", file]);
+        }
+        let (human, err) = capture(app(), &args, 0);
+        assert!(err.is_empty());
+        assert_eq!(human.contains("omitted"), omitted, "{input:?}");
+        let json = capture(app(), &[&args[..], &["--json"]].concat(), 0);
+        assert_eq!(
+            json,
+            capture(app(), &[&args[..], &["--format=json"]].concat(), 0)
+        );
+        assert!(json.1.is_empty());
+        let doc: Value = serde_json::from_str(&json.0).unwrap();
+        let config = &doc["data"]["config"];
+        assert_eq!(config["omitted"], omitted);
+        assert_eq!(
+            config["keys"][0]["source"],
+            if input.is_some() { "flag" } else { "default" }
+        );
+        assert_eq!(
+            config["keys"][2],
+            json!({
+                "key":"server.hosts",
+                "source": if omitted {"default"} else {"flag"},
+                "trust": if omitted {"trusted"} else {"untrusted"}
+            })
+        );
+    }
+}
+
 fn empty_server(server: &Option<Server>) -> bool {
     server
         .as_ref()

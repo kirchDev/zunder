@@ -491,3 +491,77 @@ fn report_distinguishes_empty_maps_absent_sections_and_hidden_entries() {
         assert_eq!(fs::read_to_string(&path).unwrap(), input);
     }
 }
+
+#[test]
+fn skipped_recursive_sections_stop_at_absent_children() {
+    use serde::{Deserialize, Serialize};
+    use std::{collections::BTreeMap, path::Path};
+    use zunder_config::Config;
+
+    type Hosts = BTreeMap<String, String>;
+
+    #[derive(Deserialize, Serialize, schemars::JsonSchema)]
+    struct Group {
+        #[serde(default = "defaults", skip_serializing_if = "Hosts::is_empty")]
+        hosts: Hosts,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        child: Option<Box<Group>>,
+    }
+
+    fn defaults() -> Hosts {
+        Hosts::from([("PRIVATE_HOST".into(), "PRIVATE_ADDRESS".into())])
+    }
+
+    #[derive(Default, Deserialize, Serialize, schemars::JsonSchema)]
+    struct Settings {
+        #[serde(default, skip_serializing_if = "skip_group")]
+        group: Option<Group>,
+    }
+
+    fn skip_group(value: &Option<Group>) -> bool {
+        value
+            .as_ref()
+            .is_none_or(|group| group.hosts == defaults() && group.child.is_none())
+    }
+
+    impl Config for Settings {
+        const FILES: &'static [&'static str] = Sample::FILES;
+        const ENV: &'static str = Sample::ENV;
+        const XDG_DIR: &'static str = Sample::XDG_DIR;
+        type Trust = bool;
+
+        fn trust(&self, source: Source, _: Option<&Path>, _: &[String]) -> bool {
+            source == Source::Default
+        }
+        fn valid(&self) -> bool {
+            true
+        }
+        fn starter() -> Self {
+            Self::default()
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let loader = Loader::<Settings>::new(dir.path());
+    let path = dir.path().join("input.toml");
+    let keys: &[&[&str]] = &[
+        &["group"],
+        &["group", "hosts"],
+        &["group", "child"],
+        &["group", "child", "hosts"],
+    ];
+    for (input, omitted) in [
+        ("", false),
+        ("[group]", true),
+        ("[group.hosts]", false),
+        ("[group.hosts]\n[group.child]", true),
+        ("[group.hosts]\n[group.child.hosts]", false),
+    ] {
+        fs::write(&path, input).unwrap();
+        let (loaded, hidden) = loader.load_for_report(Some(&path), keys).unwrap();
+        assert_eq!(hidden, omitted, "{input}");
+        let child = loaded.origin(&["group", "child", "hosts"]).unwrap();
+        assert_eq!(child.trust, !input.contains("child.hosts"));
+        assert_eq!(fs::read_to_string(&path).unwrap(), input);
+    }
+}
