@@ -24,6 +24,16 @@ Use a checkout for now. Run the library example above or try the developer CLI w
 
 Neither the `zunder` library on crates.io nor the `@kirchdev/zunder` CLI on npm is available from this project yet. Both names are provisional. The [first GitHub release](docs/2.contributing/2.releases.md#first-release-criteria) waits for a usable packaged library. The CLI can ship later.
 
+### Skill for Rust CLI authors
+
+The [zunder skill](skills/zunder/SKILL.md) helps you start a CLI or add a command using the library revision your project selects. From the consumer project, point the skills installer at this checkout and select only `zunder` for Codex.
+
+```bash
+pnpm dlx skills add /path/to/zunder/skills --skill zunder --agent codex
+```
+
+Keep the installed copy in `.agents/skills/zunder/` out of Git. Installing this skill leaves your Cargo dependencies unchanged.
+
 ## 🚀 Quick start
 
 Use Rust 1.100.1, Node 24 and pnpm 12 in a checkout.
