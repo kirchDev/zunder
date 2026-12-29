@@ -12,20 +12,41 @@ provides libraries for output, configuration, terminal interactions, MCP
 and verified updates. The developer CLI scaffolds tool repositories, checks
 generated files for drift and stages signed release artifacts.
 
-::callout{type="info" title="Run zunder 0.1.x from source"}
-Use a [source checkout](/getting-started/installation) to try the framework
-and the developer CLI. See the [first release criteria](/contributing/releases#first-release-criteria)
-for the packaged facade.
+Start with [Installation](/getting-started/installation) to get the source and build
+the developer CLI, then [run the demo](/getting-started/first-run).
+
+<span id="sections"></span>
+
+## Getting started
+
+::page-cards{path="/getting-started"}
 ::
 
-## Sections
+## Concepts
 
-::page-cards
+See how the framework divides responsibilities and how existing tools migrate
+to zunder.
+
+::page-cards{path="/concepts"}
 ::
 
-- [Get started](/getting-started/first-run) by running the demo and building a
-  tool with the facade.
-- Explore the [architecture](/concepts/architecture), developer CLI and
-  [tool migration roadmap](/concepts/roadmap).
-- [Set up a contributor checkout](/contributing/development) or see the
-  [zunder branding assets](/contributing/branding).
+## Guides
+
+Build a CLI with the Rust facade and configure the services your tool uses.
+
+::page-cards{path="/guides"}
+::
+
+## Developer CLI
+
+Create a tool repository, check its generated files and stage a signed release.
+
+::page-cards{path="/developer-cli"}
+::
+
+## Contributing
+
+Set up a zunder checkout, run its checks and learn how zunder itself is released.
+
+::page-cards{path="/contributing"}
+::
