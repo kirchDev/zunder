@@ -6,7 +6,7 @@ zunder is the Rust framework kirchDev command-line tools are built on. The Node 
 
 | Command          | Note                                                                                                                       |
 | :--------------- | :------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm check`     | **The CI gate** runs `oxlint`, `oxfmt --check`, `tsc`, `check:policy` and `check:fixtures` (x86_64 Linux).                 |
+| `pnpm check`     | **CI runs** `oxlint`, `oxfmt --check`, `tsc`, `check:policy`, `check:release` and `check:fixtures` (x86_64 Linux).         |
 | `pnpm check:fix` | Fixes lint and format. `pnpm format` only checks.                                                                          |
 
 ## Meta layer
@@ -21,7 +21,7 @@ zunder is the Rust framework kirchDev command-line tools are built on. The Node 
 
 - **Never paste a workflow body into `.github/workflows/`.** CI, CodeQL and the promotion PR call bodies in `kirchDev/workflows`, `release.yml` calls the one in `kirchDev/bumpthis`, all pinned by commit SHA with the version as a trailing comment.
 - **Leave `package.json` `version` and `CHANGELOG.md` to the managed release PR.** bumpthis (`bumpthis.toml`) opens it on `bumpthis/release/main` after each push to `main`; merging it tags `v{version}` and publishes the GitHub release.
-- **Bump the workflow SHA and its `cli-tag` input together** in `release.yml` — the SHA pins the workflow, `cli-tag` pins the CLI, and both must name the same `bumpthis-v*` release.
+- **Update `scripts/bumpthis.pin` and `release.yml` together.** Verify the upstream release commit, then align the workflow SHA, its trailing comment and `cli-tag` with the reviewed pair (see `docs/2.contributing/2.releases.md`).
 
 ## Branching
 
