@@ -52,7 +52,7 @@ pub struct Entry {
     pub after: Option<Image>,
 }
 
-pub fn read(root: &Path, path: &str) -> io::Result<Option<Image>> {
+fn read_bytes(root: &Path, path: &str) -> io::Result<Option<(Vec<u8>, u32)>> {
     let file = root.join(path);
     for parent in file.ancestors().skip(1).take_while(|d| *d != root) {
         match fs::symlink_metadata(parent) {
@@ -75,10 +75,44 @@ pub fn read(root: &Path, path: &str) -> io::Result<Option<Image>> {
     };
     #[cfg(not(unix))]
     let mode = 0o644;
-    Ok(Some(Image {
-        text: fs::read_to_string(file).map_err(|e| Error::other(format!("{path}: {e}")))?,
-        mode,
-    }))
+    let bytes = fs::read(file).map_err(|e| Error::new(e.kind(), format!("{path}: {e}")))?;
+    Ok(Some((bytes, mode)))
+}
+
+pub fn read(root: &Path, path: &str) -> io::Result<Option<Image>> {
+    let Some((bytes, mode)) = read_bytes(root, path)? else {
+        return Ok(None);
+    };
+    let text = String::from_utf8(bytes)
+        .map_err(|_| Error::new(ErrorKind::InvalidData, format!("invalid UTF-8 in {path}")))?;
+    Ok(Some(Image { text, mode }))
+}
+
+fn manifest(root: &Path) -> io::Result<(Product, Option<Image>)> {
+    let (bytes, mode) =
+        read_bytes(root, "Cargo.toml")?.ok_or_else(|| Error::other("missing Cargo.toml"))?;
+    let parsed = str::from_utf8(&bytes)
+        .map_err(|_| Error::other("invalid UTF-8 in Cargo.toml"))
+        .and_then(Product::parse);
+    match parsed {
+        Ok(product) => {
+            product.validate_target(root)?;
+            let text = String::from_utf8(bytes).map_err(Error::other)?;
+            Ok((product, Some(Image { text, mode })))
+        }
+        Err(error) => {
+            // Recover only enough to report the remaining conflicts. Never
+            // stage a manifest reconstructed from partial or lossy text.
+            let text = String::from_utf8_lossy(&bytes);
+            let Some((prefix, rest)) = text.split_once("# zunder:begin binstall\n") else {
+                return Err(error);
+            };
+            let Some((_, suffix)) = rest.split_once("# zunder:end binstall\n") else {
+                return Err(error);
+            };
+            Ok((Product::parse(&format!("{prefix}{suffix}"))?, None))
+        }
+    }
 }
 
 pub struct Plan {
@@ -92,8 +126,14 @@ pub struct Plan {
 
 impl Plan {
     pub fn read(root: &Path) -> io::Result<Self> {
-        let old = read(root, STATE)?;
         let mut conflicts = vec![];
+        let old = match read(root, STATE) {
+            Err(e) if e.kind() == ErrorKind::InvalidData => {
+                conflicts.push(STATE.into());
+                None
+            }
+            result => result?,
+        };
         let baseline = match &old {
             None => BTreeMap::new(),
             Some(image) => match serde_json::from_str::<State>(&image.text) {
@@ -104,18 +144,7 @@ impl Plan {
                 }
             },
         };
-        let cargo = read(root, "Cargo.toml")?.ok_or_else(|| Error::other("missing Cargo.toml"))?;
-        // A broken generated table is a conflict. Still plan the other paths
-        // when the descriptor outside that table is readable.
-        let product = Product::parse(&cargo.text).or_else(|error| {
-            let Some((prefix, rest)) = cargo.text.split_once("# zunder:begin binstall\n") else {
-                return Err(error);
-            };
-            let Some((_, suffix)) = rest.split_once("# zunder:end binstall\n") else {
-                return Err(error);
-            };
-            Product::parse(&format!("{prefix}{suffix}"))
-        })?;
+        let (product, cargo) = manifest(root)?;
         let key = product.public_key.as_deref();
         let mut plan = Self {
             entries: vec![],
@@ -131,13 +160,17 @@ impl Plan {
                 checksums: BTreeMap::new(),
             },
         };
-        plan.section(
-            "Cargo.toml",
-            Some(cargo),
-            "binstall",
-            "",
-            key.map(|k| product.binstall(k)),
-        );
+        if let Some(cargo) = cargo {
+            plan.section(
+                "Cargo.toml",
+                Some(cargo),
+                "binstall",
+                "",
+                key.map(|k| product.binstall(k)),
+            );
+        } else {
+            plan.conflicts.push("Cargo.toml#binstall".into());
+        }
         let trust = match key {
             Some(k) => format!("Some(\"{k}\")"),
             None => "None".into(),
@@ -163,14 +196,7 @@ impl Plan {
                 Some(include_str!("../templates/check.sh.in").into()),
             ),
         ] {
-            let current = read(root, path)?;
-            if plan.compare(
-                path,
-                current.as_ref().map(|i| i.text.as_str()),
-                wanted.as_deref(),
-            ) {
-                plan.record(path, current, wanted);
-            }
+            plan.output(root, path, None, wanted)?;
         }
         for (path, stub) in [
             (
@@ -191,27 +217,54 @@ impl Plan {
             ),
         ] {
             let (header, jobs) = stub.split_once("\njobs:\n").unwrap();
-            plan.section(
+            plan.output(
+                root,
                 path,
-                read(root, path)?,
-                "jobs",
-                &format!("{header}\njobs:\n"),
+                Some(("jobs", &format!("{header}\njobs:\n"))),
                 Some(jobs.into()),
-            );
+            )?;
         }
-        plan.section(
+        plan.output(
+            root,
             ".github/dependabot.yml",
-            read(root, ".github/dependabot.yml")?,
-            "cargo",
-            "version: 2\nupdates:\n",
+            Some(("cargo", "version: 2\nupdates:\n")),
             Some(include_str!("../templates/dependabot.yml.in").into()),
-        );
+        )?;
         let bytes = serde_json::to_string_pretty(&plan.state)? + "\n";
         if old.as_ref().map(|i| &i.text) != Some(&bytes) {
             plan.changes.push(STATE.into());
         }
         plan.record(STATE, old, Some(bytes));
         Ok(plan)
+    }
+
+    fn output(
+        &mut self,
+        root: &Path,
+        path: &str,
+        section: Option<(&str, &str)>,
+        wanted: Option<String>,
+    ) -> io::Result<()> {
+        let current = match read(root, path) {
+            Err(e) if e.kind() == ErrorKind::InvalidData => {
+                self.conflicts.push(match section {
+                    Some((name, _)) => format!("{path}#{name}"),
+                    None => path.into(),
+                });
+                return Ok(());
+            }
+            result => result?,
+        };
+        if let Some((name, header)) = section {
+            self.section(path, current, name, header, wanted);
+        } else if self.compare(
+            path,
+            current.as_ref().map(|i| i.text.as_str()),
+            wanted.as_deref(),
+        ) {
+            self.record(path, current, wanted);
+        }
+        Ok(())
     }
 
     fn compare(&mut self, id: &str, current: Option<&str>, wanted: Option<&str>) -> bool {

@@ -333,43 +333,44 @@ fn validate_before_publication() {
     }
 }
 
+fn release_gate(path: &Path) -> bool {
+    let package: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join("package.json")).unwrap()).unwrap();
+    Command::new("sh")
+        .current_dir(path)
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                Path::new(env!("CARGO_BIN_EXE_zunder"))
+                    .parent()
+                    .unwrap()
+                    .display(),
+                std::env::var("PATH").unwrap()
+            ),
+        )
+        .args(["-c", package["scripts"]["check:release"].as_str().unwrap()])
+        .output()
+        .unwrap()
+        .status
+        .success()
+}
+
 #[test]
 fn incomplete_signing_disables_release_gate() {
     let tmp = tempdir().unwrap();
     let path = tmp.path().join("demo");
     let public = key();
     run(&path, &["new", "--public-key", &public], 0);
-    let package: serde_json::Value =
-        serde_json::from_slice(&fs::read(path.join("package.json")).unwrap()).unwrap();
-    let gate = || {
-        Command::new("sh")
-            .current_dir(&path)
-            .env(
-                "PATH",
-                format!(
-                    "{}:{}",
-                    Path::new(env!("CARGO_BIN_EXE_zunder"))
-                        .parent()
-                        .unwrap()
-                        .display(),
-                    std::env::var("PATH").unwrap()
-                ),
-            )
-            .args(["-c", package["scripts"]["check:release"].as_str().unwrap()])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    };
-    assert!(gate());
+    assert!(release_gate(&path));
     edit(
         path.join("Cargo.toml"),
         &format!("public-key = \"{public}\""),
         "",
     );
-    assert!(!gate());
+    assert!(!release_gate(&path));
     run(&path, &["sync"], 0);
-    assert!(!gate());
+    assert!(!release_gate(&path));
     assert!(!path.join("install.sh").exists());
     assert!(!path.join("release.pub").exists());
     assert!(
@@ -428,4 +429,106 @@ fn broken_generated_toml_reports_all_conflicts() {
         );
         assert_eq!(before, snapshot(&path));
     }
+}
+
+#[test]
+fn product_matches_the_cargo_binary() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    let cargo = path.join("Cargo.toml");
+    let original = fs::read_to_string(&cargo).unwrap();
+    let explicit = |bin| format!("{original}\n[[bin]]\nname = \"{bin}\"\npath = \"src/main.rs\"\n");
+    fs::write(&cargo, explicit("renamed")).unwrap();
+    let before = snapshot(&path);
+    assert!(run(&path, &["status"], 2).contains("binary"));
+    assert!(!release_gate(&path));
+    assert_eq!(before, snapshot(&path));
+    edit(&cargo, "tag-prefix = \"v\"", "tag-prefix = \"demo-v\"");
+    let before = snapshot(&path);
+    assert!(run(&path, &["sync"], 2).contains("binary"));
+    assert_eq!(before, snapshot(&path));
+    fs::write(
+        &cargo,
+        explicit("demo").replacen("name = \"demo\"", "name = \"other\"", 1),
+    )
+    .unwrap();
+    assert!(release_gate(&path));
+    run(&path, &["status"], 0);
+    run(&path, &["sync"], 0);
+    fs::remove_file(path.join("src/main.rs")).unwrap();
+    assert!(!release_gate(&path));
+}
+
+#[test]
+fn duplicate_binstall_blocks_even_a_noop_release() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    let cargo = path.join("Cargo.toml");
+    let original = fs::read_to_string(&cargo).unwrap();
+    fs::write(
+        &cargo,
+        format!("{original}\n[package.metadata.binstall]\ncustom = true\n"),
+    )
+    .unwrap();
+    let before = snapshot(&path);
+    for command in ["sync", "status"] {
+        let report = run(&path, &[command], 1);
+        assert!(report.contains("conflict Cargo.toml#binstall"), "{report}");
+    }
+    assert!(!release_gate(&path));
+    assert_eq!(before, snapshot(&path));
+    fs::write(
+        cargo,
+        format!("{original}\n[package.metadata.local]\ncustom = true\n"),
+    )
+    .unwrap();
+    assert!(release_gate(&path));
+}
+
+#[test]
+fn undecodable_outputs_do_not_hide_other_conflicts() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    let installer = path.join("install.sh");
+    let public = path.join("release.pub");
+    let ci = path.join(".github/workflows/ci.yml");
+    let original = [&installer, &public, &ci].map(|p| fs::read(p).unwrap());
+    fs::write(&installer, [0xff, 0xfe, b'#', 0]).unwrap();
+    fs::remove_file(&public).unwrap();
+    edit(&ci, "name: CI", "name: Local");
+    let before = snapshot(&path);
+    for command in ["sync", "status"] {
+        let report = run(&path, &[command], 1);
+        for id in ["install.sh", "release.pub", ".github/workflows/ci.yml#jobs"] {
+            assert!(report.contains(&format!("conflict {id}")), "{report}");
+        }
+        assert_eq!(before, snapshot(&path));
+    }
+    let cargo = path.join("Cargo.toml");
+    let clean = fs::read(&cargo).unwrap();
+    let mut damaged = clean.clone();
+    let pos = fs::read_to_string(&cargo).unwrap().find("pkg-fmt").unwrap();
+    damaged[pos] = 0xff;
+    fs::write(&cargo, damaged).unwrap();
+    fs::write(&ci, [0xff]).unwrap();
+    let before = snapshot(&path);
+    let report = run(&path, &["sync"], 1);
+    for id in [
+        "Cargo.toml#binstall",
+        "install.sh",
+        "release.pub",
+        ".github/workflows/ci.yml#jobs",
+    ] {
+        assert!(report.contains(&format!("conflict {id}")), "{report}");
+    }
+    assert_eq!(before, snapshot(&path));
+    fs::write(cargo, clean).unwrap();
+    for (file, bytes) in [installer, public, ci].into_iter().zip(original) {
+        fs::write(file, bytes).unwrap();
+    }
+    run(&path, &["sync"], 0);
+    assert!(release_gate(&path));
 }

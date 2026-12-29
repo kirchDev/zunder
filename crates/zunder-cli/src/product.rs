@@ -1,5 +1,9 @@
 use serde::Deserialize;
-use std::io::{self, Error};
+use std::{
+    io::{self, Error},
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
@@ -52,19 +56,6 @@ impl Product {
             .and_then(|v| v.clone().try_into().ok())
             .ok_or_else(|| Error::other("invalid or missing [package.metadata.zunder]"))?;
         validate_new(&p.bin, p.public_key.as_deref())?;
-        let package = &doc["package"];
-        let default_bin = package.get("name").and_then(|v| v.as_str()) == Some(p.bin.as_str())
-            && package.get("autobins").and_then(|v| v.as_bool()) != Some(false);
-        let explicit = doc
-            .get("bin")
-            .and_then(|v| v.as_array())
-            .is_some_and(|bins| {
-                bins.iter()
-                    .any(|b| b.get("name").and_then(|v| v.as_str()) == Some(p.bin.as_str()))
-            });
-        if !default_bin && !explicit {
-            return Err(Error::other("binary name does not match Cargo target"));
-        }
         let npm_ok = match p.npm.strip_prefix('@') {
             Some(pair) => pair
                 .split_once('/')
@@ -90,6 +81,52 @@ impl Product {
         )
         .map_err(Error::other)?;
         Ok(p)
+    }
+
+    pub fn validate_target(&self, root: &Path) -> io::Result<()> {
+        #[derive(Deserialize)]
+        struct Metadata {
+            packages: Vec<Package>,
+        }
+        #[derive(Deserialize)]
+        struct Package {
+            manifest_path: PathBuf,
+            targets: Vec<Target>,
+        }
+        #[derive(Deserialize)]
+        struct Target {
+            name: String,
+            kind: Vec<String>,
+            src_path: PathBuf,
+        }
+
+        // Cargo resolves implicit targets and explicit paths together. Inspect only
+        // this manifest, without loading project config or resolving dependencies.
+        let manifest = root.join("Cargo.toml").canonicalize()?;
+        let output = Command::new("cargo")
+            .current_dir(manifest.ancestors().last().unwrap())
+            .args([
+                "metadata",
+                "--format-version=1",
+                "--no-deps",
+                "--frozen",
+                "--manifest-path",
+            ])
+            .arg(&manifest)
+            .output()?;
+        if !output.status.success() {
+            return Err(Error::other("Cargo could not validate Cargo.toml"));
+        }
+        let metadata: Metadata = serde_json::from_slice(&output.stdout)?;
+        if !metadata.packages.iter().any(|package| {
+            package.manifest_path == manifest
+                && package.targets.iter().any(|target| {
+                    target.name == self.bin && target.kind == ["bin"] && target.src_path.is_file()
+                })
+        }) {
+            return Err(Error::other("binary name does not match Cargo target"));
+        }
+        Ok(())
     }
 
     pub fn binstall(&self, key: &str) -> String {
