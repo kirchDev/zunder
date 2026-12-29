@@ -32,9 +32,13 @@ const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-output/Cargo.toml",
     "crates/zunder-output/src/lib.rs",
     "crates/zunder-platform/Cargo.toml",
+    "crates/zunder-platform/src/access.rs",
+    "crates/zunder-platform/src/access/unix.rs",
+    "crates/zunder-platform/src/access/windows.rs",
     "crates/zunder-platform/src/child.rs",
     "crates/zunder-platform/src/child/windows.rs",
     "crates/zunder-platform/src/lib.rs",
+    "crates/zunder-platform/src/replace.rs",
     "crates/zunder-process/Cargo.toml",
     "crates/zunder-process/src/lib.rs",
     "crates/zunder-process/src/run.rs",
@@ -96,7 +100,7 @@ pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()>
     Ok(())
 }
 
-pub const REVISION: &str = "a596ea98ef2cd763eaab908f693726ebc83de61c";
+pub const REVISION: &str = "b150ba8c850b7fb0a29ab53aa8aa3d9f7df0c0e8";
 pub fn digest() -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();

@@ -1643,6 +1643,7 @@ name = "zunder-platform"
 version = "0.0.0"
 dependencies = [
  "rustix",
+ "tempfile",
  "windows-sys 0.101.0",
 ]
 
@@ -1701,6 +1702,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
+ "zunder-platform",
  "zunder-version",
 ]
 
