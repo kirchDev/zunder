@@ -38,6 +38,13 @@ fn check(ok: i32) -> io::Result<()> {
 
 impl Job {
     pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
+        Self::spawn_with(command, resume)
+    }
+
+    fn spawn_with(
+        command: &mut Command,
+        resume: impl FnOnce(u32) -> io::Result<()>,
+    ) -> io::Result<(Child, Self)> {
         // SAFETY: unnamed job with default security and a single owning handle.
         let handle = unsafe { CreateJobObjectW(null(), null()) };
         if handle.is_null() {
@@ -129,4 +136,16 @@ pub(super) fn available(pipe: &PipeReader) -> io::Result<Option<usize>> {
         Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Ok(Some(0)),
         Err(e) => Err(e),
     }
+}
+
+#[test]
+fn failed_job_setup_reaps_the_suspended_child_and_releases_the_pipe() {
+    use std::{io::Read, process::Stdio};
+    let (mut reader, writer) = io::pipe().unwrap();
+    let mut command = Command::new(std::env::current_exe().unwrap());
+    command.stdout(Stdio::from(writer));
+    let failure = Job::spawn_with(&mut command, |_| Err(io::Error::other("resume failed")));
+    drop(command);
+    assert!(failure.is_err());
+    assert_eq!(reader.read(&mut [0]).unwrap(), 0);
 }
