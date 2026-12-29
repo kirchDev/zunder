@@ -202,6 +202,19 @@ impl<C: Config> Loader<C> {
         flag: Option<&Path>,
         parents: &[&[&str]],
     ) -> Result<Loaded<C>, Diagnostic> {
+        self.load_for_report(flag, parents)
+            .map(|(loaded, _)| loaded)
+    }
+
+    /// Return the same data as [Self::load_with_parents] plus a flag indicating
+    /// whether the selection omits any effective keys or explicit input entries.
+    /// This observes entries skipped by serialization without reading twice or
+    /// asking the tool to assess trust for ignored fields.
+    pub fn load_for_report(
+        &self,
+        flag: Option<&Path>,
+        parents: &[&[&str]],
+    ) -> Result<(Loaded<C>, bool), Diagnostic> {
         match self.discover(flag)? {
             Some((source, path)) => Self::read(source, &path, parents),
             None => decode("", Source::Default, None, parents),
@@ -210,10 +223,14 @@ impl<C: Config> Loader<C> {
 
     pub fn validate(&self, flag: Option<&Path>) -> Result<Loaded<C>, Diagnostic> {
         let (source, path) = self.discover(flag)?.ok_or_else(missing)?;
-        Self::read(source, &path, &[])
+        Self::read(source, &path, &[]).map(|(loaded, _)| loaded)
     }
 
-    fn read(source: Source, path: &Path, parents: &[&[&str]]) -> Result<Loaded<C>, Diagnostic> {
+    fn read(
+        source: Source,
+        path: &Path,
+        parents: &[&[&str]],
+    ) -> Result<(Loaded<C>, bool), Diagnostic> {
         let error = || {
             Diagnostic::new(
                 "config.read",
@@ -241,7 +258,7 @@ fn decode<C: Config>(
     source: Source,
     file: Option<&Path>,
     parents: &[&[&str]],
-) -> Result<Loaded<C>, Diagnostic> {
+) -> Result<(Loaded<C>, bool), Diagnostic> {
     // Parser errors can contain the entire input, including credentials.
     let error = || {
         let diag = Diagnostic::new(
@@ -275,12 +292,12 @@ fn decode<C: Config>(
     };
     let schema = schemars::schema_for!(C);
     let shape = Shape::new(schema.as_value(), [schema.as_value()]);
-    shape.check(&raw).map_err(|_| error())?;
     let value: C = raw.clone().deserialize_into().map_err(|_| error())?;
     if !value.valid() {
         return Err(error());
     }
     let effective = serde_value::to_value(&value).map_err(|_| error())?;
+    shape.check(&raw, Some(&effective)).map_err(|_| error())?;
     let mut loaded = Loaded {
         value,
         origins: BTreeMap::new(),
@@ -313,7 +330,33 @@ fn decode<C: Config>(
             loaded.record_origin(path, Source::Default, None);
         }
     }
-    Ok(loaded)
+    // Serialization can skip an explicitly supplied map that equals its
+    // default. Check the original names too, without turning ignored fields
+    // into effective values or passing them to the tool's trust callback.
+    let omitted = loaded
+        .origins
+        .keys()
+        .any(|path| !path.is_empty() && !parents.iter().any(|key| path.as_slice() == *key))
+        || has_unlisted_input(&raw, &mut Vec::new(), parents);
+    Ok((loaded, omitted))
+}
+
+fn has_unlisted_input<'a>(input: &'a Value, path: &mut Vec<&'a str>, public: &[&[&str]]) -> bool {
+    match input {
+        Value::Map(fields) => fields.iter().any(|(key, child)| {
+            let Value::String(name) = key else {
+                return true;
+            };
+            path.push(name);
+            let omitted = !public.iter().any(|key| key.starts_with(path))
+                || has_unlisted_input(child, path, public);
+            path.pop();
+            omitted
+        }),
+        // Sequence indices are never static schema properties.
+        Value::Seq(items) => !items.is_empty(),
+        _ => false,
+    }
 }
 
 // Positional structs and numeric field indices have no named source path.
@@ -322,7 +365,7 @@ fn named_fields(input: &Value) -> bool {
 }
 
 // Serde buffers flattened input before decoding it. Follow the input schema
-// independently of which fields survive serialization or which keys are public.
+// for every key, including fields hidden by serialization or report settings.
 struct Shape<'a> {
     root: &'a Json,
     nodes: Vec<&'a Json>,
@@ -385,119 +428,16 @@ impl<'a> Shape<'a> {
                 .is_some_and(|types| types.iter().any(|t| t == kind))
     }
 
-    // When Serde could decode a sequence as a struct, one collection branch
-    // must account for the whole sequence, including each tuple position.
-    fn matches_array(&self, node: &'a Json, items: &[Value]) -> bool {
-        let len = items.len() as u64;
-        Self::has_type(node, "array")
-            && node["minItems"].as_u64().is_none_or(|min| len >= min)
-            && node["maxItems"].as_u64().is_none_or(|max| len <= max)
-            && items.iter().enumerate().all(|(index, item)| {
-                let schema = node["prefixItems"].get(index).or_else(|| node.get("items"));
-                schema.is_none_or(|schema| self.matches_item(schema, item))
-            })
-    }
-
-    fn matches_item(&self, node: &'a Json, item: &Value) -> bool {
-        if let Value::Option(Some(inner)) | Value::Newtype(inner) = item {
-            return self.matches_item(node, inner);
-        }
-        self.matches_branch(node, item, &mut Vec::new())
-    }
-
-    // Unlike static path lookup, a collection item must satisfy the parent
-    // and a complete alternative. Keep only the fields of matching branches
-    // when checking the catch-all map of a flattened struct.
-    fn matches_branch(&self, node: &'a Json, item: &Value, matched: &mut Vec<&'a Json>) -> bool {
-        if matched.iter().any(|seen| std::ptr::eq(*seen, node)) {
-            return true;
-        }
-        let start = matched.len();
-        matched.push(node);
-        if let Some(target) = self.reference(node)
-            && !self.matches_branch(target, item, matched)
-        {
-            return false;
-        }
-        if let Some(branches) = node["allOf"].as_array()
-            && !branches
-                .iter()
-                .all(|b| self.matches_branch(b, item, matched))
-        {
-            return false;
-        }
-        for keyword in ["anyOf", "oneOf"] {
-            if let Some(branches) = node[keyword].as_array() {
-                let parent = matched.len();
-                if !branches.iter().any(|branch| {
-                    matched.truncate(parent);
-                    self.matches_branch(branch, item, matched)
-                }) {
-                    return false;
-                }
-            }
-        }
-        if let Value::Map(fields) = item {
-            return self.matches_object(node, fields, &matched[start..]);
-        }
-        if node.get("type").is_none() {
-            return node != false;
-        }
-        match item {
-            Value::Seq(items) => self.matches_array(node, items),
-            Value::Bool(_) => Self::has_type(node, "boolean"),
-            Value::String(_) | Value::Char(_) => Self::has_type(node, "string"),
-            Value::Option(None) | Value::Unit => Self::has_type(node, "null"),
-            Value::Bytes(_) => Self::has_type(node, "array"),
-            Value::F32(n) => Self::matches_float(node, f64::from(*n)),
-            Value::F64(n) => Self::matches_float(node, *n),
-            _ => Self::has_type(node, "integer") || Self::has_type(node, "number"),
-        }
-    }
-
-    // JSON Schema classifies integers by value. Leave the original number
-    // intact for the tool's deserializer to enforce its own type and range.
-    fn matches_float(node: &Json, n: f64) -> bool {
-        Self::has_type(node, "number")
-            || (n.is_finite() && n.fract() == 0.0 && Self::has_type(node, "integer"))
-    }
-
-    fn matches_object(
-        &self,
-        node: &'a Json,
-        fields: &BTreeMap<Value, Value>,
-        matched: &[&Json],
-    ) -> bool {
-        if node == false || (node.get("type").is_some() && !Self::has_type(node, "object")) {
-            return false;
-        }
-        if let Some(names) = node["required"].as_array()
-            && !names.iter().all(|name| {
-                name.as_str()
-                    .is_some_and(|name| fields.contains_key(&Value::String(name.into())))
-            })
-        {
-            return false;
-        }
-        fields.iter().all(|(key, value)| {
-            let Value::String(name) = key else {
-                return false;
-            };
-            let schema = node["properties"]
-                .get(name)
-                .or_else(|| node.get("additionalProperties"))
-                .or_else(|| {
-                    if matched.iter().any(|b| b["properties"].get(name).is_some()) {
-                        None
-                    } else {
-                        node.get("unevaluatedProperties")
-                    }
-                });
-            schema.is_none_or(|schema| self.matches_item(schema, value))
+    fn accepts_length(&self, len: u64) -> bool {
+        self.nodes.iter().any(|node| {
+            Self::has_type(node, "array")
+                && node["minItems"].as_u64().is_none_or(|min| len >= min)
+                && node["maxItems"].as_u64().is_none_or(|max| len <= max)
         })
     }
 
-    fn check(&self, input: &Value) -> Result<(), ()> {
+    fn check(&self, input: &Value, effective: Option<&Value>) -> Result<(), ()> {
+        let effective = effective.map(unwrapped);
         match input {
             Value::Map(fields) => {
                 for (key, value) in fields {
@@ -509,23 +449,34 @@ impl<'a> Shape<'a> {
                             .get(name)
                             .or_else(|| node.get("additionalProperties"))
                     });
-                    Self::new(self.root, schema).check(value)?;
+                    let child = match effective {
+                        Some(Value::Map(fields)) => fields.get(key),
+                        _ => None,
+                    };
+                    Self::new(self.root, schema).check(value, child)?;
                 }
             }
             Value::Seq(items) => {
-                if self.nodes.iter().any(|node| Self::has_type(node, "object"))
-                    && !self
-                        .nodes
-                        .iter()
-                        .any(|node| self.matches_array(node, items))
-                {
-                    return Err(());
+                // Untagged enums can fall back to a positional struct when a
+                // list item fails to deserialize. Use the actual typed result
+                // instead of approximating the tool's item deserializer. If
+                // serialization hid the chosen branch, a nonempty ambiguous
+                // sequence cannot safely be attributed to named fields.
+                if self.nodes.iter().any(|node| Self::has_type(node, "object")) {
+                    let is_list = matches!(effective, Some(Value::Seq(_) | Value::Bytes(_)));
+                    if !self.accepts_length(items.len() as u64) || (!items.is_empty() && !is_list) {
+                        return Err(());
+                    }
                 }
                 for (index, value) in items.iter().enumerate() {
                     let schema = self.nodes.iter().filter_map(|node| {
                         node["prefixItems"].get(index).or_else(|| node.get("items"))
                     });
-                    Self::new(self.root, schema).check(value)?;
+                    let child = match effective {
+                        Some(Value::Seq(values)) => values.get(index),
+                        _ => None,
+                    };
+                    Self::new(self.root, schema).check(value, child)?;
                 }
             }
             _ => {}
@@ -534,12 +485,16 @@ impl<'a> Shape<'a> {
     }
 }
 
+fn unwrapped(mut value: &Value) -> &Value {
+    while let Value::Option(Some(inner)) | Value::Newtype(inner) = value {
+        value = inner;
+    }
+    value
+}
+
 fn has_field(mut value: &Value, path: &[&str]) -> bool {
     for name in path {
-        while let Value::Option(Some(inner)) | Value::Newtype(inner) = value {
-            value = inner;
-        }
-        let Value::Map(fields) = value else {
+        let Value::Map(fields) = unwrapped(value) else {
             return false;
         };
         let Some(child) = fields.get(&Value::String(name.to_string())) else {

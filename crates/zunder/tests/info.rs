@@ -101,6 +101,79 @@ fn default_hosts() -> BTreeMap<String, String> {
     BTreeMap::from([("PRIVATE_HOST".into(), "PRIVATE_ADDRESS".into())])
 }
 
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct HostConfig {
+    #[serde(default)]
+    jobs: u32,
+    #[serde(default = "default_hosts", skip_serializing_if = "is_default_hosts")]
+    hosts: BTreeMap<String, String>,
+}
+
+fn is_default_hosts(hosts: &BTreeMap<String, String>) -> bool {
+    hosts == &default_hosts()
+}
+
+impl Config for HostConfig {
+    const FILES: &'static [&'static str] = Settings::FILES;
+    const ENV: &'static str = Settings::ENV;
+    const XDG_DIR: &'static str = Settings::XDG_DIR;
+    type Trust = bool;
+
+    fn trust(&self, source: Source, _: Option<&Path>, _: &[String]) -> bool {
+        source == Source::Default
+    }
+    fn valid(&self) -> bool {
+        true
+    }
+    fn starter() -> Self {
+        Self {
+            jobs: 0,
+            hosts: default_hosts(),
+        }
+    }
+}
+
+#[test]
+fn explicit_map_entries_are_omitted_even_when_serialization_skips_the_map() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = release();
+    let app = || {
+        sample(Info::new(&build).config(
+            Loader::<HostConfig>::new(dir.path()),
+            &[&["jobs"], &["hosts"]],
+            |trusted| if *trusted { "trusted" } else { "untrusted" },
+        ))
+    };
+    for (input, omitted) in [
+        ("[hosts]", false),
+        ("[hosts]\nPRIVATE_HOST = 'PRIVATE_ADDRESS'", true),
+        ("[hosts]\nPRIVATE_HOST = 'PRIVATE_OTHER'", true),
+    ] {
+        fs::write(dir.path().join("PRIVATE.toml"), input).unwrap();
+        let args = ["sample", "info", "--config=PRIVATE.toml", "-vv"];
+        let (human, err) = capture(app(), &args, 0);
+        assert!(err.is_empty() && human.contains("hosts: flag (untrusted)"));
+        assert_eq!(human.contains("omitted"), omitted);
+        let json = capture(app(), &[&args[..], &["--json"]].concat(), 0);
+        assert_eq!(
+            json,
+            capture(app(), &[&args[..], &["--format=json"]].concat(), 0)
+        );
+        assert!(json.1.is_empty());
+        let doc: Value = serde_json::from_str(&json.0).unwrap();
+        assert_eq!(
+            doc["data"]["config"],
+            json!({
+                "keys": [
+                    {"key":"jobs", "source":"default", "trust":"trusted"},
+                    {"key":"hosts", "source":"flag", "trust":"untrusted"}
+                ],
+                "omitted":omitted
+            })
+        );
+    }
+}
+
 fn empty_server(server: &Option<Server>) -> bool {
     server
         .as_ref()
@@ -359,6 +432,8 @@ struct Mixed {
     list_first: Option<ManyFirst<ports::Server>>,
     #[serde(skip_serializing_if = "skip_fallback")]
     entries: Option<Entries>,
+    #[serde(skip_serializing_if = "skip_singleton")]
+    workers: Option<Workers>,
     #[serde(skip_serializing_if = "skip_endpoint")]
     one: Option<OneFirst<Endpoint>>,
     #[serde(skip_serializing_if = "skip_endpoints")]
@@ -409,6 +484,7 @@ impl Config for Mixed {
             || key == ["many_first", "threads"]
             || key == ["one", "limits", "threads"]
             || key == ["many", "limits", "threads"]
+            || key == ["workers", "limits", "threads"]
             || key == ["server", "threads"]
             || key == ["service", "zone"]
             || key == ["pair", "zone"]
@@ -1170,6 +1246,66 @@ fn nested_items_must_match_one_complete_alternative() {
     .unwrap();
     let loaded = loader.load(Some(&path)).unwrap();
     assert!(matches!(loaded.value.entries, Some(Entries::Flat(_))));
+}
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(untagged)]
+enum Workers {
+    List(Vec<Worker>),
+    Singleton(Endpoint),
+}
+
+#[derive(serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
+struct Worker {
+    threads: u8,
+}
+
+fn skip_singleton(workers: &Option<Workers>) -> bool {
+    matches!(workers, Some(Workers::Singleton(_)))
+}
+
+#[test]
+fn invalid_list_items_cannot_select_a_hidden_positional_struct() {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Mixed>::new(dir.path());
+    const PUBLIC: &[&[&str]] = &[&["workers", "limits", "threads"]];
+    for file in ["PRIVATE.toml", "PRIVATE.yaml", "PRIVATE.json"] {
+        let path = dir.path().join(file);
+        let write = |toml: &str, json: &str| {
+            fs::write(&path, if file.ends_with(".toml") { toml } else { json }).unwrap();
+        };
+        write(
+            "workers = [{threads=255}]",
+            r#"{"workers":[{"threads":255}]}"#,
+        );
+        let valid = loader.validate(Some(&path)).unwrap();
+        assert!(matches!(valid.value.workers, Some(Workers::List(_))));
+        assert_eq!(
+            valid.origin(&["workers", "0", "threads"]).unwrap().source,
+            Source::Flag
+        );
+        write(
+            "workers = {limits={threads=256}}",
+            r#"{"workers":{"limits":{"threads":256}}}"#,
+        );
+        let named = loader.load_with_parents(Some(&path), PUBLIC).unwrap();
+        let origin = named.origin(PUBLIC[0]).unwrap();
+        assert_eq!(origin.source, Source::Flag);
+        assert!(!origin.trust);
+        // 256 fits the singleton's u32 field, but cannot be a u8 list item.
+        write(
+            "workers = [{threads=256}]",
+            r#"{"workers":[{"threads":256}]}"#,
+        );
+        check_invalid_collection(&path, PUBLIC);
+        for n in ["-1", "4294967296", "1.0"] {
+            write(
+                &format!("entries = [{{limits={{threads={n}}}}}]"),
+                &format!(r#"{{"entries":[{{"limits":{{"threads":{n}}}}}]}}"#),
+            );
+            check_invalid_collection(&path, &[&["entries", "data"]]);
+        }
+    }
 }
 
 fn skip_one(value: &Option<OneFirst>) -> bool {

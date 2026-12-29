@@ -219,11 +219,14 @@ impl<'a> Info<'a> {
         trust: impl Fn(&C::Trust) -> &'static str + 'a,
     ) -> Self {
         self.load = Some(Box::new(move |flag| {
-            let loaded = loader.load_with_parents(flag, keys).map_err(|mut error| {
+            let (loaded, omitted) = loader.load_for_report(flag, keys).map_err(|mut error| {
                 error.location = None;
                 error
             })?;
-            let mut config = Provenance::default();
+            let mut config = Provenance {
+                omitted,
+                ..Provenance::default()
+            };
             for key in keys {
                 let origin = loaded
                     .origin(key)
@@ -249,7 +252,6 @@ impl<'a> Info<'a> {
                     trust: trust(&origin.trust),
                 });
             }
-            config.omitted = loaded.origins.len() > config.keys.len();
             Ok(config)
         }));
         self

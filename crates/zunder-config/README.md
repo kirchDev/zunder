@@ -38,6 +38,14 @@ when a section is absent or omitted during serialization. Only declared
 properties qualify. Request the parent of a dynamic map, since individual
 entries and sequence indices are runtime data. An explicit null supplies
 the parent while an absent child keeps its own default origin.
+`load_for_report` also returns an omission flag. It accounts for explicit
+map entries even when `skip_serializing_if` hides the populated map.
+
+For an untagged choice between a struct and a list, keep nonempty lists
+visible during serialization. Serde can decode a sequence as a positional
+struct if an item fails to load. When serialization hides the selected
+variant, the loader rejects the ambiguous input with `config.invalid`
+because it cannot establish the source of named fields.
 
 ## Try the sample
 
