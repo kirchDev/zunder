@@ -116,7 +116,11 @@ enum Selection<'a> {
 }
 
 impl Output<'_> {
-    fn resolve<'a>(&'a self, matches: &'a ArgMatches) -> Result<Selection<'a>, Diagnostic> {
+    fn resolve<'a>(
+        &'a self,
+        matches: &'a ArgMatches,
+        symbolic: impl Fn(&str, &str) -> bool,
+    ) -> Result<Selection<'a>, Diagnostic> {
         let mut format = None;
         let mut schema = None;
         let mut level = matches;
@@ -142,7 +146,9 @@ impl Output<'_> {
                 .into_iter()
                 .flatten()
             {
-                select(&mut format, value)?;
+                if !symbolic("zunder.format", value) {
+                    select(&mut format, value)?;
+                }
             }
             for value in level
                 .try_get_many::<String>("zunder.schema")
@@ -150,6 +156,9 @@ impl Output<'_> {
                 .into_iter()
                 .flatten()
             {
+                if symbolic("zunder.schema", value) {
+                    continue;
+                }
                 if !matches!(value.as_str(), "v1" | "legacy") {
                     return Err(usage("Expected --output-schema v1 or legacy"));
                 }
@@ -197,7 +206,17 @@ impl Output<'_> {
 
     /// Validate the selection for handlers that return an already rendered payload.
     pub fn format<'a>(&'a self, matches: &'a ArgMatches) -> Result<&'a str, Diagnostic> {
-        match self.resolve(matches)? {
+        self.example_format(matches, |_, _| false)
+    }
+
+    // Only the static checker can supply validated symbolic output options.
+    #[doc(hidden)]
+    pub fn example_format<'a>(
+        &'a self,
+        matches: &'a ArgMatches,
+        symbolic: impl Fn(&str, &str) -> bool,
+    ) -> Result<&'a str, Diagnostic> {
+        match self.resolve(matches, symbolic)? {
             Selection::V1 => Ok("json"),
             Selection::Tool(format) => Ok(format),
         }
@@ -214,7 +233,7 @@ impl Output<'_> {
         execute: impl FnOnce() -> Outcome<T>,
         render: impl FnOnce(&str, &Outcome<T>) -> Result<Vec<u8>, Diagnostic>,
     ) -> Result<u8, Diagnostic> {
-        let selection = self.resolve(matches)?;
+        let selection = self.resolve(matches, |_, _| false)?;
         let outcome = execute();
         let bytes = match selection {
             Selection::V1 => envelope(command, outcome.result)?,

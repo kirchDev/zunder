@@ -1,0 +1,36 @@
+name: bumpthis
+description: Run the requested bumpthis CLI
+inputs:
+  version:
+    description: Exact CLI tag
+  asset-base-url:
+    description: HTTPS directory containing releases
+  binary-path:
+    description: Trusted local executable
+  command:
+    description: CLI subcommand and arguments
+    default: next
+outputs:
+  result:
+    description: Successful release JSON
+    value: ${{ steps.run.outputs.result }}
+  pending:
+    description: Whether a release is pending
+    value: ${{ steps.run.outputs.pending }}
+  next-version:
+    description: Predicted version
+    value: ${{ steps.run.outputs.next-version }}
+  bump:
+    description: Predicted bump
+    value: ${{ steps.run.outputs.bump }}
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      env:
+        BUMPTHIS_VERSION: ${{ inputs.version }}
+        BUMPTHIS_ASSET_BASE_URL: ${{ inputs.asset-base-url }}
+        BUMPTHIS_BINARY_PATH: ${{ inputs.binary-path }}
+        BUMPTHIS_COMMAND: ${{ inputs.command }}
+      run: bash "${GITHUB_ACTION_PATH:-${FORGEJO_ACTION_PATH:-$GITEA_ACTION_PATH}}/integrations/github/action.sh"

@@ -65,3 +65,6 @@ pub use interrupt::{Group, GroupEnd, InstallError, Interrupt, InterruptGuard, In
 
 mod report;
 pub use report::{Level, ReportOptions, Reporter};
+
+mod palette;
+pub use palette::{BrandColor, Palette, Role};

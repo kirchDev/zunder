@@ -204,6 +204,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap_complete"
+version = "4.6.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6a35200383f20018d41c14d1ab19c1727c697f544492143f7d93aa39f0187848"
+dependencies = [
+ "clap",
+ "clap_lex",
+ "is_executable",
+ "shlex",
+]
+
+[[package]]
 name = "clap_derive"
 version = "4.6.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -606,6 +618,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "is_executable"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82cb6a9f675da968c63b6208c641b9dca58fc0133ae53375736b1767b0cab8bd"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -931,6 +952,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pulldown-cmark"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3db2be46835f013dd3f4fa7f5f7402c537787b54ebb6fe2b94bbdd7e2669bb7b"
+dependencies = [
+ "bitflags",
+ "memchr",
+ "unicase",
+]
+
+[[package]]
 name = "quote"
 version = "1.0.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1214,6 +1246,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "shlex"
+version = "2.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
 name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1404,6 +1442,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
+
+[[package]]
 name = "unicode-general-category"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1566,6 +1610,7 @@ name = "zunder"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "clap_complete",
  "clap_lex",
  "zunder-output",
  "zunder-process",
@@ -1578,14 +1623,18 @@ name = "zunder-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "flate2",
  "minisign",
  "minisign-verify",
  "rustix",
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tempfile",
  "toml",
+ "zunder",
+ "zunder-reference",
  "zunder-registry",
  "zunder-term",
  "zunder-testing",
@@ -1644,6 +1693,7 @@ name = "zunder-platform"
 version = "0.0.0"
 dependencies = [
  "rustix",
+ "tempfile",
  "windows-sys 0.101.0",
 ]
 
@@ -1658,6 +1708,20 @@ dependencies = [
  "zunder-platform",
  "zunder-term",
  "zunder-update",
+]
+
+[[package]]
+name = "zunder-reference"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zunder",
+ "zunder-version",
 ]
 
 [[package]]
@@ -1687,12 +1751,16 @@ dependencies = [
  "flate2",
  "minisign",
  "rustix",
+ "serde",
  "serde_json",
  "sha2",
  "tar",
  "tempfile",
  "zunder",
+ "zunder-diagnostic",
  "zunder-mcp",
+ "zunder-output",
+ "zunder-reference",
  "zunder-term",
  "zunder-update",
 ]
@@ -1710,6 +1778,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
+ "zunder-platform",
  "zunder-version",
 ]
 

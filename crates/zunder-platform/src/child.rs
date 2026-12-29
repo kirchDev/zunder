@@ -57,8 +57,8 @@ impl OwnedChild {
         let stopped = {
             use rustix::process::{Pid, Signal, kill_process_group};
             match kill_process_group(Pid::from_child(&self.child), Signal::KILL) {
-                Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
-                Err(error) => Err(io::Error::from(error)),
+                Err(rustix::io::Errno::SRCH) => Ok(()),
+                result => result,
             }
         };
         #[cfg(windows)]
@@ -67,8 +67,40 @@ impl OwnedChild {
             self.child.kill()?;
         }
         let status = self.child.wait()?;
-        stopped.map(|()| status)
+        #[cfg(target_os = "macos")]
+        let stopped = macos_group_result(stopped, || {
+            use rustix::process::{Pid, test_kill_process_group};
+            test_kill_process_group(Pid::from_child(&self.child))
+        });
+        stopped?;
+        Ok(status)
     }
+}
+
+// XNU killpg1 skips zombies, so even the waitable leader alone can mean
+// EPERM. After reaping, signal 0 can prove the group is gone. It delivers
+// nothing, even if the group ID has already been reused.
+#[cfg(any(target_os = "macos", all(test, unix)))]
+fn macos_group_result(
+    stopped: rustix::io::Result<()>,
+    probe: impl FnOnce() -> rustix::io::Result<()>,
+) -> rustix::io::Result<()> {
+    use rustix::io::Errno;
+    match stopped {
+        Err(Errno::PERM) if probe() == Err(Errno::SRCH) => Ok(()),
+        result => result,
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn macos_preserves_denial_unless_the_group_is_gone() {
+    use rustix::io::Errno;
+    let denied = Err(Errno::PERM);
+    for evidence in [Ok(()), Err(Errno::PERM), Err(Errno::INTR)] {
+        assert_eq!(macos_group_result(denied, || evidence), denied);
+    }
+    macos_group_result(denied, || Err(Errno::SRCH)).unwrap();
 }
 
 impl Drop for OwnedChild {

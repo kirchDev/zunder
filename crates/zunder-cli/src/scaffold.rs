@@ -9,6 +9,8 @@ macro_rules! snapshot {
 }
 const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-cli/templates/main.rs.in",
+    "crates/zunder-cli/templates/commands.rs.in",
+    "crates/zunder-cli/templates/reference.rs.in",
     "crates/zunder-cli/templates/Cargo.toml.in",
     ".claude/settings.json",
     ".codex/rules/default.rules",
@@ -32,15 +34,20 @@ const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-output/Cargo.toml",
     "crates/zunder-output/src/lib.rs",
     "crates/zunder-platform/Cargo.toml",
+    "crates/zunder-platform/src/access.rs",
+    "crates/zunder-platform/src/access/unix.rs",
+    "crates/zunder-platform/src/access/windows.rs",
     "crates/zunder-platform/src/child.rs",
     "crates/zunder-platform/src/child/windows.rs",
     "crates/zunder-platform/src/lib.rs",
+    "crates/zunder-platform/src/replace.rs",
     "crates/zunder-process/Cargo.toml",
     "crates/zunder-process/src/lib.rs",
     "crates/zunder-process/src/run.rs",
     "crates/zunder-term/Cargo.toml",
     "crates/zunder-term/src/interrupt.rs",
     "crates/zunder-term/src/lib.rs",
+    "crates/zunder-term/src/palette.rs",
     "crates/zunder-term/src/report.rs",
     "crates/zunder-term/src/writer.rs",
     "crates/zunder-update/Cargo.toml",
@@ -54,14 +61,37 @@ const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-version/Cargo.toml",
     "crates/zunder-version/src/lib.rs",
     "crates/zunder/Cargo.toml",
+    "crates/zunder-reference/Cargo.toml",
+    "crates/zunder-reference/src/lib.rs",
+    "crates/zunder-reference/src/examples.rs",
+    "crates/zunder-reference/src/writer.rs",
+    "crates/zunder-reference/src/transaction.rs",
+    "crates/zunder/src/completion.rs",
     "crates/zunder/src/globals.rs",
     "crates/zunder/src/lib.rs",
     "crates/zunder/src/scope.rs",
 );
 
+macro_rules! site {
+    ($($path:literal),+ $(,)?) => {
+        &[$((concat!(".zunder/site/", $path), include_str!(concat!("../templates/site/", $path)))),+]
+    };
+}
+pub const SITE: &[(&str, &str)] = site!(
+    "app/app.config.ts",
+    "duxt.build.ts",
+    "nuxt.config.ts",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    ".gitignore",
+);
+
 pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()> {
     for &(path, content) in FILES {
         let file = match path {
+            "crates/zunder-cli/templates/reference.rs.in" => root.join("examples/reference.rs"),
+            "crates/zunder-cli/templates/commands.rs.in" => root.join("src/commands.rs"),
             "crates/zunder-cli/templates/main.rs.in" => root.join("src/main.rs"),
             "crates/zunder-cli/templates/Cargo.toml.in" => root.join("Cargo.toml"),
             "crates/zunder-cli/templates/package.json.in" => root.join("package.json"),
@@ -96,11 +126,11 @@ pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()>
     Ok(())
 }
 
-pub const REVISION: &str = "a596ea98ef2cd763eaab908f693726ebc83de61c";
+pub const REVISION: &str = "b8f84553ff6f2e73173bb7f1e4c01ffec7191cdc";
 pub fn digest() -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
-    for (name, bytes) in FILES {
+    for (name, bytes) in FILES.iter().chain(SITE) {
         hash.update(name);
         hash.update([0]);
         hash.update(bytes);

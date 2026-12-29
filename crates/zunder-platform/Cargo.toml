@@ -2,6 +2,7 @@
 name = "zunder-platform"
 version = "0.0.0"
 edition = "2024"
+rust-version = "1.100.1"
 license = "MIT"
 publish = false
 
@@ -12,9 +13,17 @@ rustix = { version = "1", features = ["event", "fs", "process"] }
 windows-sys = { version = "0.101", features = [
   "Win32_Foundation",
   "Win32_Security",
+  "Win32_Security_Authorization",
   "Win32_System_Diagnostics_ToolHelp",
   "Win32_System_JobObjects",
   "Win32_System_Threading",
   "Win32_Storage_FileSystem",
   "Win32_System_Pipes"
 ] }
+
+[dev-dependencies]
+tempfile = "3"
+
+[[test]]
+name = "ownership"
+harness = false

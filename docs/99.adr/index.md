@@ -20,3 +20,4 @@ for what zunder ships today.
 | [ADR-0007](/adr/0007-re-execute-the-cli-for-mcp)                              | Re-execute the CLI for MCP                              | accepted | 2026-12-28 |
 | [ADR-0008](/adr/0008-keep-signing-in-each-tool-repository)                    | Keep signing in each tool repository                    | accepted | 2026-12-28 |
 | [ADR-0009](/adr/0009-keep-zunder-on-0-x)                                      | Keep zunder on 0.x                                      | accepted | 2026-12-28 |
+| [ADR-0010](/adr/0010-pin-rust-per-zunder-release)                             | Pin Rust per zunder release                             | accepted | 2026-12-29 |
