@@ -285,7 +285,7 @@ fn transition_requires_tool_specific_proof_and_warns_without_issuing_a_receipt()
     assert_eq!(std::fs::read(dir.path().join("demo")).unwrap(), b"new");
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
 #[test]
 fn unsupported_replacement_does_not_touch_the_installation() {
     let dir = tempfile::tempdir().unwrap();
@@ -300,7 +300,7 @@ fn unsupported_replacement_does_not_touch_the_installation() {
     .unwrap();
     let mut client = Client::new(&p, Server(HashMap::new()));
     assert!(matches!(
-        client.self_update(&install, "", || panic!("unsupported")),
+        client.legacy_update(&install, "", || panic!("unsupported"), std::io::sink()),
         Err(Error::Unsupported)
     ));
     assert_eq!(std::fs::read(path).unwrap(), b"old");
@@ -336,24 +336,34 @@ fn the_legacy_directory_exception_requires_fresh_tool_proof() {
     let approved = || Ownership::LegacyStandalone;
     assert!(client.self_update(&install, &public, approved).is_err());
     fs::remove_file(dir.path().join(".demo.receipt")).unwrap();
-    let mut n = 0;
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o777)).unwrap();
     assert!(
         client
-            .legacy_update(
-                &install,
-                &public,
-                || {
-                    n += 1;
-                    if n == 1 {
-                        approved()
-                    } else {
-                        Ownership::Unknown
-                    }
-                },
-                std::io::sink()
-            )
+            .legacy_update(&install, &public, approved, std::io::sink())
             .is_err()
     );
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o775)).unwrap();
+    for lost_at in [2, 3] {
+        let mut n = 0;
+        assert!(
+            client
+                .legacy_update(
+                    &install,
+                    &public,
+                    || {
+                        n += 1;
+                        if n < lost_at {
+                            approved()
+                        } else {
+                            Ownership::Unknown
+                        }
+                    },
+                    std::io::sink()
+                )
+                .is_err()
+        );
+        assert_eq!(n, lost_at);
+    }
     assert_eq!(fs::read(dir.path().join("demo")).unwrap(), b"old");
     assert_eq!(
         client
@@ -476,4 +486,147 @@ fn late_or_short_reads_never_reach_the_installed_pair() {
         assert_eq!(std::fs::read(&receipt).unwrap(), before);
         assert_eq!(std::fs::read(dir.path().join("demo")).unwrap(), b"old");
     }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn old_process_finishes_while_a_new_launch_uses_the_verified_image() {
+    use std::{
+        fs,
+        process::{Command, Stdio},
+    };
+    let temp = tempfile::tempdir().unwrap();
+    let dir = temp.path();
+    let name = if cfg!(windows) { "demo.exe" } else { "demo" };
+    let target = if cfg!(windows) {
+        "x86_64-pc-windows-msvc"
+    } else {
+        "x86_64-unknown-linux-musl"
+    };
+    let asset = format!("demo-{target}.tar.gz");
+    let product = Product::new("kirchDev/demo", "demo", target, "v").unwrap();
+    let key = keys();
+    let public = key.pk.to_base64();
+    let make = |version: &str, body: &str| {
+        let src = dir.join("fixture.rs");
+        let out = dir.join(format!("fixture{}", std::env::consts::EXE_SUFFIX));
+        fs::write(&src, body).unwrap();
+        assert!(
+            Command::new("rustc")
+                .arg(src)
+                .arg("-o")
+                .arg(&out)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let tar = archive(&[name], &fs::read(out).unwrap());
+        signed_asset(
+            &key,
+            &tar,
+            &format!("{}  {asset}", hex(&tar)),
+            version,
+            &asset,
+        )
+    };
+    let prior = make(
+        "v1.0.0",
+        r#"fn main() {
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        println!("old");
+    }"#,
+    );
+    let release = make("v2.0.0", r#"fn main() { println!("new"); }"#);
+    let old = Client::new(&product, prior)
+        .download(&"1.0.0".parse().unwrap(), &public)
+        .unwrap();
+    let bin = dir.join(name);
+    fs::write(&bin, old.executable()).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    fs::write(
+        dir.join(format!(".{name}.receipt")),
+        old.receipt(dir).unwrap(),
+    )
+    .unwrap();
+    let install = Installation::new(
+        dir,
+        BuildIdentity::release("1.0.0", Some("1.0.0")).unwrap(),
+        old.executable(),
+    )
+    .unwrap();
+    let mut child = Command::new(&bin)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut client = Client::new(&product, release);
+    let result = client.self_update(&install, &public, || Ownership::Unmanaged);
+    let fresh = Command::new(&bin).stdin(Stdio::null()).output().unwrap();
+    drop(child.stdin.take());
+    let first = child.wait_with_output().unwrap();
+    assert_eq!(result.unwrap(), Update::Updated);
+    assert!(first.status.success() && fresh.status.success());
+    assert_eq!(first.stdout, b"old\n");
+    assert_eq!(fresh.stdout, b"new\n");
+    #[cfg(windows)]
+    if dir.join(".demo.exe.committed").exists() {
+        assert_eq!(
+            client
+                .self_update(&install, &public, || Ownership::Unmanaged)
+                .unwrap(),
+            Update::Completed
+        );
+        assert!(!dir.join(".demo.exe.committed").exists());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn the_update_uses_the_checked_directory_after_an_alias_is_retargeted() {
+    use std::{fs, os::unix::fs::symlink};
+    let temp = tempfile::tempdir().unwrap();
+    let real = temp.path().join("real");
+    let other = temp.path().join("other");
+    let alias = temp.path().join("alias");
+    fs::create_dir(&real).unwrap();
+    fs::create_dir(&other).unwrap();
+    symlink(&real, &alias).unwrap();
+    let p = product();
+    let key = keys();
+    let install = installed(&p, &key, &alias);
+    fs::remove_file(&alias).unwrap();
+    symlink(&other, &alias).unwrap();
+    let mut client = Client::new(&p, release(&key, &["demo"]));
+    assert_eq!(
+        client
+            .self_update(&install, &key.pk.to_base64(), || Ownership::Unmanaged)
+            .unwrap(),
+        Update::Updated
+    );
+    assert_eq!(fs::read(real.join("demo")).unwrap(), b"new");
+    assert_eq!(fs::read_dir(other).unwrap().count(), 0);
+}
+
+#[test]
+fn signed_tar_block_padding_cannot_hide_a_second_member() {
+    let signer = keys();
+    let fetch = |data: &[u8]| {
+        let server = signed(&signer, data, &format!("{}  {NAME}", hex(data)), "v2.0.0");
+        Client::new(&product(), server).download(&"2.0.0".parse().unwrap(), &signer.pk.to_base64())
+    };
+    let original = archive(&["demo"], b"new");
+    let mut padded = original.clone();
+    padded.resize(10240, 0);
+    assert_eq!(fetch(&original).unwrap().executable(), b"new");
+    assert_eq!(fetch(&padded).unwrap().executable(), b"new");
+    padded[10239] = 1;
+    assert!(matches!(fetch(&padded), Err(Error::Archive)));
+    let mut joined = original.repeat(2);
+    joined.resize(10240, 0);
+    assert!(matches!(fetch(&joined), Err(Error::Archive)));
 }

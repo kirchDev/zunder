@@ -1,0 +1,63 @@
+#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import { chmodSync, readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import { dirname, join } from 'node:path';
+
+const own = JSON.parse(readFileSync(new URL('../package.json', import.meta.url)));
+const platform = process.platform + '-' + process.arch;
+const name = '@kirchdev/@bin@-' + platform;
+function fail(message) {
+  console.error(message);
+  process.exitCode = 1;
+}
+
+function launch(binary, retry) {
+  // The terminal sends interrupts to the whole foreground process group.
+  // Wait for the child's decision, including a handled interrupt.
+  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+  const wait = () => {};
+  for (const signal of signals) process.on(signal, wait);
+  function cleanup() {
+    for (const signal of signals) process.off(signal, wait);
+  }
+  const env = { ...process.env };
+  if ('@hint@') env['@hint@'] = process.argv[1];
+  const child = spawn(binary, process.argv.slice(2), { stdio: 'inherit', env });
+  child.once('error', error => {
+    cleanup();
+    if (retry && error.code === 'EACCES') {
+      try {
+        chmodSync(binary, 0o755);
+        return launch(binary, false);
+      } catch (repair) {
+        return fail('Could not restore executable mode: ' + repair.message);
+      }
+    }
+    fail('Could not run ' + binary + ': ' + error.message);
+  });
+  child.once('exit', (code, signal) => {
+    cleanup();
+    if (signal) process.kill(process.pid, signal);
+    else process.exitCode = code ?? 1;
+  });
+}
+
+function main() {
+  if (!@supported@.includes(platform))
+    return fail('Unsupported platform ' + platform + '. Try cargo install --locked @bin@.');
+  const declared = own.optionalDependencies?.[name];
+  if (!declared)
+    return fail(own.name + '@' + own.version + ' has no npm package for ' + platform + '. Try GitHub Releases.');
+  let path, found;
+  try {
+    path = createRequire(import.meta.url).resolve(name + '/package.json');
+    found = JSON.parse(readFileSync(path));
+  } catch {
+    return fail('Missing or invalid ' + name + '. Reinstall ' + own.name + ' with optional dependencies enabled.');
+  }
+  if (declared !== own.version || found.name !== name || found.version !== own.version)
+    return fail('Expected ' + name + '@' + own.version + ', found ' + found.name + '@' + found.version + '. Reinstall ' + own.name + '.');
+  launch(join(dirname(path), 'bin', process.platform === 'win32' ? '@bin@.exe' : '@bin@'), process.platform !== 'win32');
+}
+main();

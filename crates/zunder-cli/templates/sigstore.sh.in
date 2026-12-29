@@ -1,0 +1,13 @@
+if [ "$profile" = sigstore ]; then
+  for part in intoto sigstore; do
+    fetch "$release/$asset.$part.json" "$asset.$part.json"
+  done
+  cosign verify-blob --bundle "$asset.sigstore.json" \
+    --certificate-identity "https://github.com/$repo/.github/workflows/release.yml@refs/heads/main" \
+    --certificate-oidc-issuer https://token.actions.githubusercontent.com "$asset.intoto.json"
+  jq -e --arg tag "$tag" --arg name "$asset" --arg hash "$hash" '
+    .predicateType == "https://slsa.dev/provenance/v1" and
+    .predicate.buildDefinition.externalParameters.tag == $tag and
+    any(.subject[]; .name == $name and .digest.sha256 == $hash)
+  ' "$asset.intoto.json" >/dev/null || die "wrong provenance for $asset"
+fi

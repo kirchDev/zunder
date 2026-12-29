@@ -129,6 +129,56 @@ fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>, u32)> {
 }
 
 #[test]
+fn sync_groups_zunder_updates_without_overwriting_local_jobs() {
+    use sha2::{Digest, Sha256};
+
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let policy = path.join(".github/dependabot.yml");
+    let generated = fs::read_to_string(&policy).unwrap();
+    let header = "version: 2\nupdates:\n";
+    let section = generated.strip_prefix(header).unwrap();
+    let template = include_str!("../templates/dependabot.yml.in");
+    assert_eq!(
+        section,
+        format!("# zunder:begin cargo\n{template}# zunder:end cargo\n")
+    );
+
+    // Simulate a managed section from before grouping, between local jobs.
+    let old = section.replace("      zunder:\n        patterns: ['zunder*']\n", "");
+    assert_ne!(old, section);
+    let npm = "  - package-ecosystem: npm\n    directory: /\n    schedule: {interval: daily}\n";
+    let actions = "  - package-ecosystem: github-actions\n    directory: /\n    schedule: {interval: monthly}\n";
+    fs::write(&policy, format!("{header}{npm}{old}{actions}")).unwrap();
+    let state = path.join(".zunder/state.json");
+    let mut baseline: serde_json::Value =
+        serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let digest: String = Sha256::digest(old.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    baseline["checksums"][".github/dependabot.yml#cargo"] = json!(digest);
+    fs::write(&state, baseline.to_string()).unwrap();
+
+    assert!(run(&path, &["sync"], 0).contains("change .github/dependabot.yml#cargo"));
+    assert_eq!(
+        fs::read_to_string(&policy).unwrap(),
+        format!("{header}{npm}{section}{actions}")
+    );
+    let synced = snapshot(&path);
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), synced);
+
+    edit(&policy, "zunder*", "zunder-term");
+    let edited = snapshot(&path);
+    for command in ["status", "sync"] {
+        assert!(run(&path, &[command], 1).contains("conflict .github/dependabot.yml#cargo"));
+        assert_eq!(snapshot(&path), edited);
+    }
+}
+
+#[test]
 fn sync_manages_cargo_deny_policy() {
     let tmp = tempdir().unwrap();
     let path = tmp.path().join("demo");
@@ -276,10 +326,28 @@ fn busy_for_every_competitor() {
         assert!(run(&path, &[command], 2).contains("busy"));
     }
     assert_eq!(before, snapshot(&path));
-    drop(lock);
+    // A concurrent fork can retain a copy until it execs.
+    let _inherited = lock.try_clone().unwrap();
+    lock.unlock().unwrap();
     run(&path, &["status"], 0);
     run(&path, &["new"], 2);
     assert_eq!(before, snapshot(&path));
+}
+
+#[test]
+fn generated_project_ships_both_platforms() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let platform = path.join(".zunder/framework/zunder-platform/src");
+    for module in [
+        "access.rs",
+        "access/unix.rs",
+        "access/windows.rs",
+        "replace.rs",
+    ] {
+        assert!(platform.join(module).is_file(), "missing {module}");
+    }
 }
 
 #[test]
@@ -290,10 +358,10 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "6a6c130c647f1767b372e2ba2368ec919b7c0928");
+    assert_eq!(meta["revision"], "42e7ce369a7dd1f2704f444c73ac167945109008");
     assert_eq!(
         meta["scaffold"],
-        "ff08d26428ffa84d90271a9fedaf2be9cbff2c1bdf633c090641f16e704af3c8"
+        "9db691aecc0dbdebf89215114e33dd73908187d3f69337b544b8f332d477066d"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
@@ -612,6 +680,432 @@ fn command_status_survives_closed_pipes() {
             .unwrap();
         assert_eq!(status.code(), Some(2), "{command}");
     }
+}
+
+fn palette() -> serde_json::Value {
+    json!({
+        "colors":{"accent":{"dark":"#38bdf8"}},
+        "terminal":{
+            "accent":{"ref":"colors.accent.dark","ansi256":75},
+            "info":{"rgb":"#010203","ansi256":0},
+            "success":{"rgb":"#040506","ansi256":255},
+            "warning":{"rgb":"#070809","ansi256":11},
+            "error":{"rgb":"#0a0b0c","ansi256":12}
+        }
+    })
+}
+
+#[test]
+fn sync_manages_terminal_palette() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("gitignore-sync");
+    run(&path, &["new"], 0);
+    let brand = path.join("docs/_assets/brand/brand.json");
+    fs::create_dir_all(brand.parent().unwrap()).unwrap();
+    fs::write(&brand, palette().to_string()).unwrap();
+    let generated = path.join("src/brand.rs");
+    assert!(run(&path, &["status"], 1).contains("change src/brand.rs"));
+    assert!(!generated.exists());
+    run(&path, &["sync"], 0);
+    let original = snapshot(&path);
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), original);
+    assert!(
+        fs::read_to_string(path.join("scripts/check.sh"))
+            .unwrap()
+            .contains("zunder status")
+    );
+    edit(&brand, "75", "209");
+    assert!(run(&path, &["status"], 1).contains("change src/brand.rs"));
+    run(&path, &["sync"], 0);
+    edit(&brand, "209", "75");
+    run(&path, &["sync"], 0);
+    assert_eq!(snapshot(&path), original);
+    fs::write(&generated, "local edits").unwrap();
+    let edited = snapshot(&path);
+    assert!(run(&path, &["sync"], 1).contains("conflict src/brand.rs"));
+    assert_eq!(snapshot(&path), edited);
+}
+
+#[test]
+fn validate_terminal_before_publishing_any_changes() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let brand = path.join("docs/_assets/brand/brand.json");
+    fs::create_dir_all(brand.parent().unwrap()).unwrap();
+    fs::write(
+        &brand,
+        include_str!("../../../docs/_assets/brand/brand.json"),
+    )
+    .unwrap();
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert!(!path.join("src/brand.rs").exists());
+    edit(path.join("Cargo.toml"), "kirchDev/demo", "kirchDev/changed");
+    for (pointer, value, field) in [
+        (
+            "/terminal",
+            json!({}),
+            "accent, info, success, warning, error",
+        ),
+        ("/terminal/info/rgb", json!("#ff00"), "terminal.info.rgb"),
+        (
+            "/terminal/accent/ref",
+            json!("colors.missing"),
+            "terminal.accent.ref",
+        ),
+        (
+            "/colors/accent/dark",
+            json!("#abcdefg"),
+            "terminal.accent.ref",
+        ),
+        (
+            "/terminal/error/ansi256",
+            json!(256),
+            "terminal.error.ansi256",
+        ),
+        (
+            "/terminal/warning/ansi256",
+            json!(-1),
+            "terminal.warning.ansi256",
+        ),
+        (
+            "/terminal/success/ansi256",
+            json!(1.5),
+            "terminal.success.ansi256",
+        ),
+        (
+            "/terminal",
+            {
+                let mut roles = palette()["terminal"].take();
+                roles["other"] = json!({});
+                roles
+            },
+            "terminal.other",
+        ),
+    ] {
+        let mut input = palette();
+        *input.pointer_mut(pointer).unwrap() = value;
+        fs::write(&brand, input.to_string()).unwrap();
+        let before = snapshot(&path);
+        let message = run(&path, &["sync"], 2);
+        assert!(message.contains(field), "{message}");
+        assert_eq!(snapshot(&path), before);
+    }
+}
+
+#[test]
+fn compiled_consumer_needs_no_brand_file_and_keeps_each_color_depth_independent() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("gis");
+    run(&path, &["new"], 0);
+    let brand = path.join("docs/_assets/brand/brand.json");
+    fs::create_dir_all(brand.parent().unwrap()).unwrap();
+    fs::write(
+        path.join("src/main.rs"),
+        r#"mod brand;
+use zunder::{App, Outcome, Role, Stream};
+#[derive(clap::Subcommand)]
+enum Tool {
+    #[command(flatten)]
+    Direct(Commands),
+    #[command(subcommand)]
+    More(Commands),
+}
+#[derive(clap::Subcommand)]
+enum Commands {
+    Show { path: String },
+    List { #[arg(short, long)] limit: Option<usize> },
+}
+fn main() -> std::process::ExitCode {
+    App::new("gis", "0.13.0", |_: Tool, globals| {
+        let mark = globals.style(Stream::Stdout, Role::Accent, "gis");
+        Outcome::Success(format!("{mark} ok\n"))
+    }).palette(brand::PALETTE).short_version().run()
+}"#,
+    )
+    .unwrap();
+
+    let build = |source: &serde_json::Value| {
+        fs::write(&brand, source.to_string()).unwrap();
+        run(&path, &["sync"], 0);
+        fs::remove_file(&brand).unwrap();
+        assert!(
+            Command::new(env!("CARGO"))
+                .current_dir(&path)
+                .env("CARGO_TARGET_DIR", tmp.path().join("target"))
+                .args(["build", "--offline"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let invoke = |depth: &str, args: &[&str]| {
+        let output = Command::new(tmp.path().join("target/debug/gis"))
+            .env_clear()
+            .env("NO_COLOR", "1")
+            .env("COLORTERM", depth)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let render = |depth| invoke(depth, &["show", "path", "--color=always"]);
+    let mut source = palette();
+    build(&source);
+    check_usage_errors(&tmp.path().join("target/debug/gis"));
+    let rgb = render("truecolor");
+    let indexed = render("");
+    assert_eq!(rgb, "\x1b[38;2;56;189;248mgis\x1b[0m ok\n");
+    assert_eq!(indexed, "\x1b[38;5;75mgis\x1b[0m ok\n");
+    assert_eq!(invoke("truecolor", &["show", "path"]), "gis ok\n");
+    assert_eq!(invoke("truecolor", &["--color=always", "-v"]), "0.13.0\n");
+    source["terminal"]["accent"]["ansi256"] = json!(209);
+    build(&source);
+    assert_eq!(render("24bit"), rgb);
+    let changed = render("");
+    assert_eq!(changed, "\x1b[38;5;209mgis\x1b[0m ok\n");
+    source["colors"]["accent"]["dark"] = json!("#ff875f");
+    build(&source);
+    assert_eq!(render(""), changed);
+    assert_eq!(render("truecolor"), "\x1b[38;2;255;135;95mgis\x1b[0m ok\n");
+}
+
+fn check_usage_errors(bin: &Path) {
+    let mut failures = Vec::new();
+    for command in [
+        &["list"][..],
+        &["more", "list"],
+        &["show", "path"],
+        &["more", "show", "path"],
+    ] {
+        for unexpected in [&["-x", "10"][..], &["10"]] {
+            for (selector, colored) in [
+                (&["--color=never"][..], false),
+                (&["--json"], false),
+                (&["--format", "json"], false),
+                (&["--color", "always"], true),
+            ] {
+                let args = [command, unexpected, selector].concat();
+                let output = Command::new(bin)
+                    .env_clear()
+                    .env(if colored { "NO_COLOR" } else { "FORCE_COLOR" }, "1")
+                    .args(&args)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(2), "{args:?}");
+                assert!(output.stdout.is_empty(), "{args:?}");
+                let err = String::from_utf8(output.stderr).unwrap();
+                assert!(err.contains(unexpected[0]), "{args:?} {err:?}");
+                if err.contains('\x1b') != colored {
+                    failures.push(args);
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "wrong diagnostic color: {failures:?}");
+}
+
+fn previous_version(value: &str) -> serde_json::Value {
+    use sha2::{Digest, Sha256};
+    json!(
+        Sha256::digest(value)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>()
+    )
+}
+
+#[test]
+fn rust_policy_survives_skipped_releases_and_local_edits() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let cargo = path.join("Cargo.toml");
+    let toolchain = path.join("rust-toolchain.toml");
+    let state = path.join(".zunder/state.json");
+    let wanted = fs::read_to_string(&cargo).unwrap();
+    assert!(wanted.contains("rust-version = \"1.100.1\""));
+    let pin = fs::read_to_string(&toolchain).unwrap();
+    assert!(pin.contains("channel = \"1.100.1\""));
+    let local = format!("{pin}profile = \"minimal\"\ntargets = [\"wasm32-wasip1\"]\n");
+    fs::write(&toolchain, &local).unwrap();
+    run(&path, &["status"], 0);
+    let current = snapshot(&path);
+
+    // Reproduce a clean, previously generated pair with different versions.
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    for (file, id, value) in [
+        (&cargo, "Cargo.toml#package.rust-version", "1.96.0"),
+        (
+            &toolchain,
+            "rust-toolchain.toml#toolchain.channel",
+            "1.98.0",
+        ),
+    ] {
+        edit(file, "1.100.1", value);
+        old["checksums"][id] = previous_version(value);
+    }
+    fs::write(&state, old.to_string()).unwrap();
+    let stale = snapshot(&path);
+    let report = run(&path, &["status"], 1);
+    assert!(
+        report.contains("change Cargo.toml#package.rust-version"),
+        "{report}"
+    );
+    assert!(
+        report.contains("change rust-toolchain.toml#toolchain.channel"),
+        "{report}"
+    );
+    assert_eq!(snapshot(&path), stale);
+
+    edit(&toolchain, "1.98.0", "stable");
+    let edited = snapshot(&path);
+    for command in ["status", "sync"] {
+        assert!(run(&path, &[command], 1).contains("conflict rust-toolchain.toml"));
+        assert_eq!(snapshot(&path), edited);
+    }
+    edit(&toolchain, "stable", "1.98.0");
+    run(&path, &["sync"], 0);
+    assert_eq!(snapshot(&path), current);
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), current);
+}
+
+fn check_binstall_and_minimum_conflicts(path: &Path, manifest: &str) {
+    let cargo = path.join("Cargo.toml");
+    let minimum = path.join(manifest);
+    let clean = snapshot(path);
+    edit(&cargo, "pkg-fmt = \"tgz\"", "pkg-fmt = \"zip\"");
+    edit(&minimum, "1.100.1", "1.96.0");
+    let edited = snapshot(path);
+    for command in ["status", "sync"] {
+        let report = run(path, &[command], 1);
+        assert_eq!(snapshot(path), edited);
+        assert!(report.contains("conflict Cargo.toml#binstall"), "{report}");
+        assert!(
+            report.contains(&format!("conflict {manifest}#package.rust-version")),
+            "{report}"
+        );
+    }
+
+    edit(&cargo, "pkg-fmt = \"zip\"", "pkg-fmt = \"tgz\"");
+    edit(&minimum, "1.96.0", "1.100.1");
+    assert!(run(path, &["sync"], 0).contains("current"));
+    run(path, &["status"], 0);
+    assert_eq!(snapshot(path), clean);
+}
+
+#[test]
+fn binstall_conflict_reports_root_minimum_too() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    check_binstall_and_minimum_conflicts(&path, "Cargo.toml");
+}
+
+#[test]
+fn binstall_conflict_reports_member_minimum_too() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new", "--public-key", &key()], 0);
+    let member = path.join("crates/extra");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(member.join("src/lib.rs"), "").unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"extra\"\nversion = \"0.1.0\"\nrust-version = \"1.100.1\"\n",
+    )
+    .unwrap();
+    let cargo = path.join("Cargo.toml");
+    let original = fs::read_to_string(&cargo).unwrap();
+    fs::write(
+        &cargo,
+        format!("{original}\n[workspace]\nmembers = [\"crates/*\"]\nexclude = [\".zunder\"]\n"),
+    )
+    .unwrap();
+    run(&path, &["sync"], 0);
+    check_binstall_and_minimum_conflicts(&path, "crates/extra/Cargo.toml");
+}
+
+#[test]
+fn rust_policy_checks_each_workspace_member() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let cargo = path.join("Cargo.toml");
+    let member = path.join("crates/extra");
+    fs::create_dir_all(member.join("src")).unwrap();
+    fs::write(member.join("src/lib.rs"), "").unwrap();
+    let extra = member.join("Cargo.toml");
+    fs::write(&extra, "[package]\nname = \"extra\"\nversion = \"0.1.0\"\nedition = \"2024\"\nrust-version.workspace = true\n").unwrap();
+    edit(
+        &cargo,
+        "rust-version = \"1.100.1\"",
+        r#"rust-version.workspace = true
+
+[workspace]
+members = ["crates/*"]
+exclude = [".zunder"]
+
+[workspace.package]
+rust-version = "1.100.1""#,
+    );
+    run(&path, &["sync"], 0);
+    run(&path, &["status"], 0);
+    let clean = snapshot(&path);
+    let state = path.join(".zunder/state.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    old["checksums"]["Cargo.toml#workspace.package.rust-version"] = previous_version("1.95.0");
+    fs::write(&state, old.to_string()).unwrap();
+    edit(&cargo, "1.100.1", "1.95.0");
+    assert!(run(&path, &["sync"], 0).contains("change Cargo.toml#workspace.package.rust-version"));
+    assert_eq!(snapshot(&path), clean);
+
+    edit(
+        &extra,
+        "rust-version.workspace = true",
+        "rust-version = \"1.96.0\"",
+    );
+    let edited = snapshot(&path);
+    for command in ["status", "sync"] {
+        let report = run(&path, &[command], 1);
+        assert!(
+            report.contains("conflict crates/extra/Cargo.toml#package.rust-version"),
+            "{report}"
+        );
+        assert_eq!(snapshot(&path), edited);
+    }
+    edit(
+        &extra,
+        "rust-version = \"1.96.0\"",
+        "rust-version.workspace = true",
+    );
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), clean);
+}
+
+#[test]
+fn rust_policy_adopts_an_absent_floor_but_protects_a_deletion() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let cargo = path.join("Cargo.toml");
+    let state = path.join(".zunder/state.json");
+    fs::remove_file(state).unwrap();
+    edit(&cargo, "rust-version = \"1.100.1\"\n", "");
+    let before = snapshot(&path);
+    run(&path, &["status"], 1);
+    assert_eq!(snapshot(&path), before);
+    run(&path, &["sync"], 0);
+    run(&path, &["status"], 0);
+    let doc: toml::Table = toml::from_str(&fs::read_to_string(&cargo).unwrap()).unwrap();
+    assert_eq!(doc["package"]["rust-version"].as_str(), Some("1.100.1"));
+    edit(&cargo, "rust-version = \"1.100.1\"\n", "");
+    let deleted = snapshot(&path);
+    assert!(run(&path, &["sync"], 1).contains("conflict Cargo.toml#package.rust-version"));
+    assert_eq!(snapshot(&path), deleted);
 }
 
 #[test]
