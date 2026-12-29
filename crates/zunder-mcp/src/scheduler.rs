@@ -189,7 +189,7 @@ impl<W: Write + Send> Scheduler<W> {
                 cancelled: cancelled.clone(),
             });
             drop(state);
-            let result = child.and_then(|mut child| {
+            let result = child.and_then(|child| {
                 let (status, stdout) = child.finish(call.effect, &cancelled)?;
                 Ok(server.report(status, stdout, call.modern))
             });
