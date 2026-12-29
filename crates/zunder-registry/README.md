@@ -44,7 +44,20 @@ and shell installer in disposable directories. The binary selects a completion
 shell with `<BIN>_COMPLETE`. This uses the uppercased binary name with hyphens
 converted to underscores, even if the configured environment prefix differs.
 Bash and Zsh also use `_CLAP_COMPLETE_INDEX` and `_CLAP_IFS` internally.
-The installer reads `HOME` and uses `PWD` to resolve a relative directory.
+
+Pass the repository, binary and environment prefix from the validated
+manifest to `Registry::generated`. The repository and binary together select
+the installer profile. A fork with the same executable name gets the generic
+profile. All installers read `HOME` and use `PWD` for relative directories.
+
+The gitignore-sync installer accepts directory, version, API and release URL
+overrides with the published `GITIGNORE_SYNC_` names. Its Action can use
+`GH_TOKEN` for GitHub requests. The registry marks that input sensitive.
+The bumpthis installer accepts `BUMPTHIS_ASSET_BASE_URL` for downloads.
+Both Actions pass their platform privately. These internal names participate
+in parity and stay out of public references. The forgemap profile needs
+only the common installer inputs.
+
 The developer CLI reads `PATH` for the policy checker. Only `status` and
 `sync` can report a finding. Reusing an output directory with `new` or
 `pack` is an error.
@@ -60,9 +73,12 @@ simple assignments, case arms, loop variables, multiline literals and calls
 to the generated shell functions. Extend it when introducing new syntax.
 Verify an offline signed installation and check failures with local command
 doubles. The installer exits 1 on validation errors, including unlisted
-releases and unsupported platforms. For missing or empty `HOME` or a missing
-argument to `--dir` or `--version`, compare the status with a failed parameter
-expansion in the same shell. Dash returns 2 and Bash invoked as sh returns 1.
+releases, unsupported platforms and a mismatched signature identity. An
+empty attached version (`--version=`) fails this validation. An empty attached
+directory (`--dir=`) also fails with 1 after selecting a listed release.
+For a missing or empty `HOME` or a missing or empty **separate** argument
+to `--dir` or `--version`, the shell aborts during parameter expansion.
+Dash returns 2 and Bash invoked as sh returns 1.
 The tests run the system shell and also exercise Dash and Bash as sh when
 installed under `/bin`. Missing artifacts leave parity unverified. Keep build
 inputs and third-party library internals outside this inventory.

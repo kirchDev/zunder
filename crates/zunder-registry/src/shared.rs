@@ -120,21 +120,121 @@ const SEPARATOR: Variable = Variable {
     ..COMPLETE
 };
 
+const fn override_input(
+    name: &'static str,
+    values: &'static str,
+    fallback: &'static str,
+    exception: &'static str,
+) -> Variable {
+    Variable {
+        name,
+        values,
+        unset: fallback,
+        empty: fallback,
+        exception,
+        internal: false,
+        ..HOME
+    }
+}
+
+const ACTION_PLATFORM: Variable = Variable {
+    name: "_ZUNDER_GIS_PLATFORM",
+    values: "runner OS and architecture",
+    unset: "native platform",
+    empty: "native platform",
+    exception: "Set by the GitHub Action.",
+    ..HOME
+};
+
+const GIS: &[Variable] = &[
+    ACTION_PLATFORM,
+    Variable {
+        sensitive: true,
+        ..override_input(
+            "GH_TOKEN",
+            "GitHub token",
+            "curl",
+            "The Action uses gh for default GitHub endpoints when the token is nonempty.",
+        )
+    },
+    override_input(
+        "GITIGNORE_SYNC_INSTALL_DIR",
+        "directory",
+        "$HOME/.local/bin",
+        "--dir takes precedence. Relative paths use the working directory.",
+    ),
+    override_input(
+        "GITIGNORE_SYNC_VERSION",
+        "latest or a listed version",
+        "latest",
+        "An explicit version takes precedence.",
+    ),
+    override_input(
+        "GITIGNORE_SYNC_API_URL",
+        "release API base URL",
+        "GitHub API",
+        "Used for latest release lookup.",
+    ),
+    override_input(
+        "GITIGNORE_SYNC_RELEASE_URL",
+        "release base URL",
+        "GitHub releases",
+        "Used for release assets, including checksums and signatures.",
+    ),
+];
+
+const BUMPTHIS: &[Variable] = &[
+    Variable {
+        name: "_ZUNDER_BUMPTHIS_PLATFORM",
+        exception: "The Action uses the requested version for the download directory.",
+        ..ACTION_PLATFORM
+    },
+    override_input(
+        "BUMPTHIS_ASSET_BASE_URL",
+        "asset base URL",
+        "GitHub releases",
+        "The Action can use a mirror. The product tag still identifies the release.",
+    ),
+];
+
 impl Registry {
-    /// The signed scaffold enables dynamic completion and installs under HOME.
-    pub fn generated(bin: &str, prefix: &str) -> Result<Self, String> {
+    /// Resolve a signed scaffold from its validated repository, binary and environment prefix.
+    pub fn generated(repository: &str, bin: &str, prefix: &str) -> Result<Self, String> {
+        fn component(s: &str) -> bool {
+            s.len() <= 128
+                && s.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        }
+        if !repository
+            .split_once('/')
+            .is_some_and(|(owner, name)| component(owner) && component(name))
+        {
+            return Err("Installer: invalid product repository".into());
+        }
+        // The installer selects compatibility behavior by both names, independently of env.
+        let profile = match (repository, bin) {
+            ("kirchDev/gitignore-sync", "gitignore-sync") => GIS,
+            ("kirchDev/bumpthis", "bumpthis") => BUMPTHIS,
+            _ => &[],
+        };
+        let mut inputs = vec![HOME, PWD, COMPLETE, INDEX, SEPARATOR];
+        inputs.extend_from_slice(profile);
         Self::resolve(
             bin,
             prefix,
-            &[HOME, PWD, COMPLETE, INDEX, SEPARATOR],
+            &inputs,
             &[
                 STANDARD[0],
                 STANDARD[2],
                 install(Status::Fixed(0), "installed or help"),
-                install(Status::Fixed(1), "validation failed"),
+                install(
+                    Status::Fixed(1),
+                    "validation failed (including --dir= for a listed release and --version=)",
+                ),
                 install(
                     Status::ShellExpansion,
-                    "missing or empty HOME or option argument (Dash 2, Bash as sh 1)",
+                    "missing or empty HOME or separate argument to --dir or --version (Dash 2, Bash as sh 1)",
                 ),
                 install(Status::Forwarded, "command failure"),
             ],

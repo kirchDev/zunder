@@ -180,13 +180,13 @@ fn switch_semantics_are_opt_in_and_values_remain_outside_the_registry() {
 
 #[test]
 fn scaffold_checks_the_pair_as_shipped() {
-    let registry = Registry::generated("oak", "TREE").unwrap();
+    let registry = Registry::generated("kirchDev/oak", "oak", "TREE").unwrap();
     let (env, exits) = registry.references();
     assert!(!env.contains("HOME") && !env.contains("TREE_LOG"));
     for row in [
-        "1 | validation failed",
+        "1 | validation failed (including --dir= for a listed release and --version=)",
         "0 | installed or help",
-        "shell-dependent | missing or empty HOME or option argument (Dash 2, Bash as sh 1)",
+        "shell-dependent | missing or empty HOME or separate argument to --dir or --version (Dash 2, Bash as sh 1)",
         "pass-through | command failure",
     ] {
         assert!(
@@ -200,7 +200,7 @@ fn scaffold_checks_the_pair_as_shipped() {
     assert!(!registry.reads(Reader::Binary, "PWD"));
     assert!(env.contains("| OAK_COMPLETE | Binary | bash, zsh, fish or powershell |"));
     assert!(!env.contains("TREE_COMPLETE") && !env.contains("_CLAP_"));
-    let other = Registry::generated("oak-tree", "OAK").unwrap();
+    let other = Registry::generated("kirchDev/oak-tree", "oak-tree", "OAK").unwrap();
     assert!(other.reads(Reader::Binary, "OAK_TREE_COMPLETE"));
     assert!(!other.reads(Reader::Binary, "OAK_COMPLETE"));
     let mut cli = Evidence::default();
@@ -214,6 +214,74 @@ fn scaffold_checks_the_pair_as_shipped() {
             .unwrap_err()
             .contains("Installer")
     );
+}
+
+#[test]
+fn installer_controls_require_the_exact_product_identity() {
+    use std::ffi::OsStr;
+    let gis = Registry::generated("kirchDev/gitignore-sync", "gitignore-sync", "CUSTOM").unwrap();
+    let (page, _) = gis.references();
+    for (name, fallback) in [
+        ("GITIGNORE_SYNC_INSTALL_DIR", "$HOME/.local/bin"),
+        ("GITIGNORE_SYNC_VERSION", "latest"),
+        ("GITIGNORE_SYNC_API_URL", "GitHub API"),
+        ("GITIGNORE_SYNC_RELEASE_URL", "GitHub releases"),
+        ("GH_TOKEN", "curl"),
+    ] {
+        let row = page
+            .lines()
+            .find(|line| line.starts_with(&format!("| {name} | Installer |")))
+            .unwrap();
+        let sensitive = if name == "GH_TOKEN" { "yes" } else { "no" };
+        assert!(row.contains(&format!("| {fallback} | {fallback} | {sensitive} |")));
+        assert!(!gis.reads(Reader::Binary, name));
+    }
+    let marker = OsStr::new("synthetic-value");
+    assert_eq!(
+        gis.sensitive(Reader::Installer, |name| (name == "GH_TOKEN")
+            .then_some(marker)),
+        [marker]
+    );
+    assert!(gis.sensitive(Reader::Binary, |_| Some(marker)).is_empty());
+    assert!(gis.reads(Reader::Installer, "_ZUNDER_GIS_PLATFORM"));
+    assert!(!page.contains("_ZUNDER_") && !page.contains("synthetic-value"));
+    assert!(!page.contains("DOWNLOAD_URL") && !page.contains("BUMPTHIS_ASSET_BASE_URL"));
+
+    let bump = Registry::generated("kirchDev/bumpthis", "bumpthis", "CUSTOM").unwrap();
+    let (page, _) = bump.references();
+    assert!(page.contains("| BUMPTHIS_ASSET_BASE_URL | Installer | asset base URL | GitHub releases | GitHub releases | no |"));
+    assert!(bump.reads(Reader::Installer, "_ZUNDER_BUMPTHIS_PLATFORM"));
+    assert!(!page.contains("_ZUNDER_") && !page.contains("GITIGNORE_SYNC_"));
+    assert!(!bump.reads(Reader::Installer, "GH_TOKEN"));
+
+    for (repo, bin) in [
+        ("other/gitignore-sync", "gitignore-sync"),
+        ("kirchDev/gitignore-sync", "other"),
+        ("other/bumpthis", "bumpthis"),
+        ("kirchDev/bumpthis", "other"),
+        ("kirchDev/forgemap", "forgemap"),
+    ] {
+        let generic = Registry::generated(repo, bin, "GITIGNORE_SYNC").unwrap();
+        for input in [
+            "GH_TOKEN",
+            "GITIGNORE_SYNC_API_URL",
+            "BUMPTHIS_ASSET_BASE_URL",
+            "_ZUNDER_GIS_PLATFORM",
+            "_ZUNDER_BUMPTHIS_PLATFORM",
+        ] {
+            assert!(!generic.reads(Reader::Installer, input));
+        }
+    }
+    for repo in [
+        "",
+        "owner",
+        "/tool",
+        "owner/",
+        "owner/first/second",
+        "owner/..",
+    ] {
+        assert!(Registry::generated(repo, "demo", "DEMO").is_err());
+    }
 }
 
 #[test]

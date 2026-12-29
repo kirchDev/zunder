@@ -184,7 +184,111 @@ fn shell_statements(script: &str) -> Vec<&str> {
     statements
 }
 
-fn installer(script: &Path, shell: &str, expected: Option<u8>) -> Evidence {
+// Make the selected request observable without reading a real environment
+// or contacting a release service. The platform double otherwise fails.
+fn product_requests(script: &Path, shell: &str, dir: &Path, name: &str, evidence: &mut Evidence) {
+    let bin = dir.join("bin");
+    shim(
+        &bin,
+        "curl",
+        r#"
+test -z "$GH_TOKEN" && test -z "$GITHUB_TOKEN" || exit 98
+for arg in "$@"; do case $arg in https://*) echo "$arg" >&2; exit 37;; esac; done
+exit 98"#,
+    );
+    shim(
+        &bin,
+        "gh",
+        r#"
+test "$GH_TOKEN" = synthetic-value
+echo "$*" >&2
+exit 39"#,
+    );
+    let mut probe = |args: &[&str], vars: &[(&str, &str)], expected: &str, code| {
+        let output = Command::new(shell)
+            .arg0("sh")
+            .arg(script)
+            .args(args)
+            .env_clear()
+            .current_dir(dir)
+            .env("HOME", dir)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .envs(vars.iter().copied())
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.stderr.trim_ascii_end(),
+            expected.as_bytes(),
+            "{output:?}"
+        );
+        assert!(output.stdout.is_empty());
+        evidence.forwarded(
+            "standard",
+            "install",
+            "command failure",
+            status(&output),
+            code,
+        );
+    };
+    match name {
+        "gitignore-sync" => {
+            let platform = ("_ZUNDER_GIS_PLATFORM", "Linux:x86_64");
+            let token = ("GH_TOKEN", "synthetic-value");
+            probe(
+                &[],
+                &[
+                    ("GITIGNORE_SYNC_API_URL", "https://api.invalid/root/"),
+                    token,
+                ],
+                "https://api.invalid/root/releases/latest",
+                37,
+            );
+            probe(
+                &[],
+                &[platform, token],
+                "api --hostname github.com repos/kirchDev/gitignore-sync/releases/latest",
+                39,
+            );
+            probe(
+                &[],
+                &[
+                    platform,
+                    ("GH_TOKEN", ""),
+                    ("GITIGNORE_SYNC_VERSION", "1.2.3"),
+                    ("GITIGNORE_SYNC_INSTALL_DIR", "chosen"),
+                    ("GITIGNORE_SYNC_RELEASE_URL", "https://assets.invalid/"),
+                ],
+                "https://assets.invalid/v1.2.3/SHA256SUMS",
+                37,
+            );
+            assert!(dir.join("chosen").is_dir());
+        }
+        "bumpthis" => {
+            probe(
+                &["v1.2.3"],
+                &[
+                    ("_ZUNDER_BUMPTHIS_PLATFORM", "Linux:x86_64"),
+                    ("BUMPTHIS_ASSET_BASE_URL", "https://mirror.invalid/"),
+                ],
+                "https://mirror.invalid/v1.2.3/SHA256SUMS",
+                37,
+            );
+        }
+        _ => {}
+    }
+}
+
+const VALIDATION: &str = "validation failed (including --dir= for a listed release and --version=)";
+
+fn installer(
+    script: &Path,
+    shell: &str,
+    expected: Option<u8>,
+    name: &str,
+    version: &str,
+    tag: &str,
+    bytes: &[u8],
+) -> Evidence {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
     let mut evidence = shell_reads(&fs::read_to_string(script).unwrap());
@@ -202,6 +306,11 @@ fn installer(script: &Path, shell: &str, expected: Option<u8>) -> Evidence {
             .current_dir(dir)
             .env_clear()
             .env("FIXTURES", release.join("assets"))
+            .env(
+                "EXPECTED_API",
+                format!("https://api.github.com/repos/kirchDev/{name}/releases/latest"),
+            )
+            .env("EXPECTED_TAG", tag)
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()));
         if let Some(value) = destination {
             sh.env("HOME", value);
@@ -216,18 +325,19 @@ fn installer(script: &Path, shell: &str, expected: Option<u8>) -> Evidence {
         assert_eq!(expansion, code, "{shell} as sh");
     }
     let run = |args: &[&str], destination: Option<&Path>| invoke(script, args, destination);
-    shim(&bin, "curl", "exit 99");
     shim(&bin, "uname", "echo unsupported");
     fs::copy(release.join("minisign"), bin.join("minisign")).unwrap();
+    product_requests(script, shell, dir, name, &mut evidence);
+    shim(&bin, "curl", "exit 99");
     let mut invalid = |args: &[&str], message: &str| {
         let output = run(args, Some(&home));
         assert!(
             String::from_utf8_lossy(&output.stderr).contains(message),
             "{output:?}"
         );
-        evidence.exit("standard", "install", "validation failed", status(&output));
+        evidence.exit("standard", "install", VALIDATION, status(&output));
     };
-    invalid(&["0.1.0"], "Unsupported platform");
+    invalid(&[version], "Unsupported platform");
     shim(
         &bin,
         "uname",
@@ -236,14 +346,15 @@ fn installer(script: &Path, shell: &str, expected: Option<u8>) -> Evidence {
     invalid(&["bad"], "unlisted release");
     invalid(&["1/2"], "unlisted release");
     invalid(&["--bad"], "unknown option");
-    invalid(&["--dir=", "0.1.0"], "missing directory");
+    invalid(&["--dir=", version], "missing directory");
+    invalid(&["--version="], "unlisted release");
     let mut missing = |args: &[&str], destination: Option<&Path>, message: &str| {
         let output = run(args, destination);
         assert!(String::from_utf8_lossy(&output.stderr).contains(message));
         evidence.shell_expansion(
             "standard",
             "install",
-            "missing or empty HOME or option argument (Dash 2, Bash as sh 1)",
+            "missing or empty HOME or separate argument to --dir or --version (Dash 2, Bash as sh 1)",
             status(&output),
             expansion,
         );
@@ -252,9 +363,9 @@ fn installer(script: &Path, shell: &str, expected: Option<u8>) -> Evidence {
     missing(&["--version", ""], Some(&home), "missing version");
     missing(&["--dir"], Some(&home), "missing directory");
     missing(&["--dir", ""], Some(&home), "missing directory");
-    missing(&["0.1.0"], None, "HOME");
-    missing(&["0.1.0"], Some(Path::new("")), "HOME");
-    let exact = || run(&["0.1.0"], Some(&home));
+    missing(&[version], None, "HOME");
+    missing(&[version], Some(Path::new("")), "HOME");
+    let exact = || run(&[version], Some(&home));
     for code in [17, 23] {
         shim(&bin, "curl", &format!("exit {code}"));
         for output in [exact(), run(&[], Some(&home))] {
@@ -278,13 +389,22 @@ while [ $# -gt 0 ]; do
     esac
     shift
 done
-if [ "$url" = https://api.github.com/repos/kirchDev/oak/releases/latest ]; then
-    echo '{"tag_name":"v0.1.0"}'
+if [ "$url" = "$EXPECTED_API" ]; then
+    printf '{"tag_name":"%s"}\n' "$EXPECTED_TAG"
 else
     cp "$FIXTURES/$output" "$output"
 fi"#,
     );
-    for body in ["echo mismatch", r#"case $1 in -tzf) echo oak;; esac"#] {
+    shim(&bin, "minisign", "echo wrong-identity");
+    let mismatch = exact();
+    assert!(
+        String::from_utf8_lossy(&mismatch.stderr)
+            .contains("wrong signature identity for SHA256SUMS")
+    );
+    evidence.exit("standard", "install", VALIDATION, status(&mismatch));
+    fs::copy(release.join("minisign"), bin.join("minisign")).unwrap();
+    let wrong_mode = format!("case $1 in -tzf) echo {name};; esac");
+    for body in ["echo mismatch", &wrong_mode] {
         shim(&bin, "tar", body);
         let output = exact();
         assert!(
@@ -292,31 +412,23 @@ fi"#,
                 || String::from_utf8_lossy(&output.stderr).contains("expected one executable"),
             "{output:?}"
         );
-        evidence.exit("standard", "install", "validation failed", status(&output));
+        evidence.exit("standard", "install", VALIDATION, status(&output));
     }
     fs::remove_file(bin.join("tar")).unwrap();
     shim(&bin, "awk", "echo mismatch");
     let checksum = exact();
     assert!(String::from_utf8_lossy(&checksum.stderr).contains("checksum"));
-    evidence.exit(
-        "standard",
-        "install",
-        "validation failed",
-        status(&checksum),
-    );
+    evidence.exit("standard", "install", VALIDATION, status(&checksum));
     fs::remove_file(bin.join("awk")).unwrap();
     for (args, dest) in [
         (&[][..], home.join(".local/bin")),
-        (&["--dir", "nearby", "0.1.0"][..], dir.join("nearby")),
+        (&["--dir", "nearby", version][..], dir.join("nearby")),
     ] {
         let output = run(args, Some(&home));
         assert!(output.status.success(), "{output:?}");
         evidence.exit("standard", "install", "installed or help", status(&output));
-        assert_eq!(
-            fs::read(dest.join("oak")).unwrap(),
-            b"#!/bin/sh\necho 'oak 0.1.0'\n"
-        );
-        assert!(dest.join(".oak.receipt").is_file());
+        assert_eq!(fs::read(dest.join(name)).unwrap(), bytes);
+        assert!(dest.join(format!(".{name}.receipt")).is_file());
     }
     evidence.exit(
         "standard",
@@ -431,11 +543,12 @@ fn binary_reads(root: &Path, binary: &str) -> Evidence {
     calls.direct
 }
 
-fn check_completion(exe: &Path) {
+fn check_completion(exe: &Path, name: &str) {
+    let selector = format!("{}_COMPLETE", name.to_ascii_uppercase().replace('-', "_"));
     let run = |shell: &str, args: &[&str], vars: &[(&str, &str)]| {
         Command::new(exe)
             .env_clear()
-            .env("OAK_COMPLETE", shell)
+            .env(&selector, shell)
             .envs(vars.iter().copied())
             .args(args)
             .output()
@@ -450,14 +563,14 @@ fn check_completion(exe: &Path) {
     for shell in ["fish", "powershell"] {
         let out = run(
             shell,
-            &["--", "oak", "ins"],
+            &["--", name, "ins"],
             &[("_CLAP_COMPLETE_INDEX", "42"), ("_CLAP_IFS", "|")],
         );
         assert!(out.status.success());
         assert_eq!(out.stdout.trim_ascii_end(), b"inspect");
     }
     for shell in ["bash", "zsh"] {
-        let args = ["--", "oak", "", "ins"];
+        let args = ["--", name, "", "ins"];
         let last = run(shell, &args, &[]);
         assert!(last.status.success());
         assert_eq!(last.stdout.trim_ascii_end(), b"inspect");
@@ -492,15 +605,36 @@ fn check_completion(exe: &Path) {
 
 #[test]
 fn generated_pair() {
+    for name in ["oak", "gitignore-sync", "bumpthis", "forgemap"] {
+        check_pair(name);
+    }
+}
+
+fn check_pair(name: &str) {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
-    let path = dir.join("oak");
-    release_fixture::project(dir, "oak", b"#!/bin/sh\necho 'oak 0.1.0'\n");
+    let path = dir.join(name);
+    // Pick a current release outside historical verifier ranges.
+    let prefix = if name == "bumpthis" {
+        "bumpthis-v"
+    } else {
+        "v"
+    };
+    let version = "1.2.3";
+    let tag = format!("{prefix}{version}");
+    let reported = if name == "gitignore-sync" {
+        version.to_string()
+    } else {
+        format!("{name} {version}")
+    };
+    let bytes = format!("#!/bin/sh\necho '{reported}'\n");
+    release_fixture::project_at(dir, name, prefix, version, bytes.as_bytes());
     release_fixture::verifier(dir);
     let cargo: toml::Table =
         toml::from_str(&fs::read_to_string(path.join("Cargo.toml")).unwrap()).unwrap();
     let product = &cargo["package"]["metadata"]["zunder"];
     let registry = Registry::generated(
+        product["repository"].as_str().unwrap(),
         product["bin"].as_str().unwrap(),
         product["env"].as_str().unwrap(),
     )
@@ -516,10 +650,12 @@ fn generated_pair() {
             .unwrap()
             .success()
     );
-    let mut binary = binary_reads(&target, "oak.mir");
-    check_completion(&target.join("debug/oak"));
+    let mir = format!("{}.mir", name.replace('-', "_"));
+    let mut binary = binary_reads(&target, &mir);
+    let executable = target.join("debug").join(name);
+    check_completion(&executable, name);
     let run = |args: &[&str]| {
-        Command::new(target.join("debug/oak"))
+        Command::new(&executable)
             .env_clear()
             .current_dir(dir)
             .args(args)
@@ -539,10 +675,40 @@ fn generated_pair() {
         if expected.is_some() && !Path::new(shell).try_exists().unwrap() {
             continue;
         }
-        let evidence = installer(&script, shell, expected);
+        let probe = |script: &Path| {
+            installer(
+                script,
+                shell,
+                expected,
+                name,
+                version,
+                &tag,
+                bytes.as_bytes(),
+            )
+        };
+        let evidence = probe(&script);
         registry
             .check(Some(&binary), Some(&evidence))
-            .unwrap_or_else(|error| panic!("{shell} as sh: {error}"));
+            .unwrap_or_else(|error| panic!("{name} {shell} as sh: {error}"));
+        // Other validation failures still return 1, so a single changed
+        // branch must leave separate evidence of the unexpected status.
+        if name == "oak" {
+            let source = fs::read_to_string(&script).unwrap();
+            let changed = source.replace(
+                r#"die "wrong signature identity for $file""#,
+                r#"{ echo "wrong signature identity for $file" >&2; exit 9; }"#,
+            );
+            assert_ne!(source, changed);
+            let broken = path.join("drift.sh");
+            fs::write(&broken, changed).unwrap();
+            let error = registry
+                .check(Some(&binary), Some(&probe(&broken)))
+                .unwrap_err();
+            assert!(
+                error.contains("Installer") && error.contains("Fixed(9)"),
+                "{error}"
+            );
+        }
     }
 
     let mut changed = fs::read_to_string(script).unwrap();
@@ -582,7 +748,7 @@ fn extra_reads_are_visible_without_printing_values() {
             .unwrap()
             .success()
     );
-    let registry = Registry::generated("oak", "OAK").unwrap();
+    let registry = Registry::generated("kirchDev/oak", "oak", "OAK").unwrap();
     let error = registry
         .check(Some(&binary_reads(dir, "oak.mir")), None)
         .unwrap_err();

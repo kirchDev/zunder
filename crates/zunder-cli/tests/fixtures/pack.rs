@@ -23,12 +23,16 @@ pub fn pack(root: &Path) -> Command {
 }
 
 pub fn project(root: &Path, name: &str, bytes: &[u8]) {
+    project_at(root, name, "v", "0.1.0", bytes);
+}
+
+pub fn project_at(root: &Path, name: &str, prefix: &str, version: &str, bytes: &[u8]) {
     let mut release = zunder_testing::Release::serve(
         &format!("kirchDev/{name}"),
         name,
         HOST,
-        "v",
-        "0.1.0",
+        prefix,
+        version,
         bytes,
     )
     .unwrap();
@@ -42,11 +46,34 @@ pub fn project(root: &Path, name: &str, bytes: &[u8]) {
             .unwrap()
             .success()
     );
+    if version != "0.1.0" || prefix != "v" {
+        let manifest = root.join(name).join("Cargo.toml");
+        let text = fs::read_to_string(&manifest)
+            .unwrap()
+            .replacen(
+                "version = \"0.1.0\"",
+                &format!("version = \"{version}\""),
+                1,
+            )
+            .replace("tag-prefix = \"v\"", &format!("tag-prefix = \"{prefix}\""));
+        fs::write(manifest, text).unwrap();
+        assert!(
+            Command::new(CLI)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap())
+                .current_dir(root)
+                .args(["sync", name])
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
     fs::create_dir(root.join("assets")).unwrap();
     for file in ["SHA256SUMS".to_string(), format!("{name}-{HOST}.tar.gz")] {
         for asset in [file.clone(), format!("{file}.sig")] {
-            let url =
-                format!("https://github.com/kirchDev/{name}/releases/download/v0.1.0/{asset}");
+            let url = format!(
+                "https://github.com/kirchDev/{name}/releases/download/{prefix}{version}/{asset}"
+            );
             let Response::Ok { mut body, .. } = (&mut release)
                 .get(
                     &url,
