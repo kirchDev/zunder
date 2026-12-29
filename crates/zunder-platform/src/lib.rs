@@ -1,4 +1,7 @@
-//! Single-reader pipe access for Unix and Windows CLI processes.
+//! Process ownership, pipes and installation access for Unix and Windows.
+
+pub mod access;
+pub mod replace;
 
 use std::io;
 use std::time::Instant;
@@ -82,3 +85,6 @@ pub fn pipe_byte(pipe: &mut impl PipeSource, deadline: Instant) -> io::Result<Op
     }
     Ok(None)
 }
+
+mod child;
+pub use child::{OwnedChild, read_available};

@@ -35,7 +35,7 @@ impl<T: Transport> Client<'_, T> {
         self.update(install, key, probe, Some(&mut stderr))
     }
 
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     fn update(
         &mut self,
         _: &Installation,
@@ -46,7 +46,7 @@ impl<T: Transport> Client<'_, T> {
         Err(Error::Unsupported)
     }
 
-    #[cfg(unix)]
+    #[cfg(any(unix, windows))]
     fn update(
         &mut self,
         install: &Installation,
@@ -56,6 +56,10 @@ impl<T: Transport> Client<'_, T> {
     ) -> Result<Update, Error> {
         use crate::install::{Data, Kind, Pair, Paths, managed};
         let p = self.product;
+        #[cfg(windows)]
+        if legacy.is_some() || !p.target.split('-').any(|part| part == "windows") {
+            return Err(Error::Unsupported);
+        }
         let owner = probe();
         let transition = legacy.is_some();
         if managed(&install.dir)
@@ -65,7 +69,13 @@ impl<T: Transport> Client<'_, T> {
             return Err(Error::Ownership);
         }
         let paths = Paths::checked(p, install, transition)?;
-        let _lock = crate::exclusive(&paths.work.with_extension("lock"))?;
+        let lock = zunder_platform::access::open_lock(&paths.work.with_extension("lock")).map_err(
+            |error| match error.kind() {
+                std::io::ErrorKind::PermissionDenied => Error::Untrusted,
+                _ => Error::Io(error),
+            },
+        )?;
+        let _lock = crate::try_exclusive(lock)?;
         if probe() != owner {
             return Err(Error::Ownership);
         }
@@ -116,7 +126,7 @@ impl<T: Transport> Client<'_, T> {
                 }
                 Ok(())
             },
-            |src, dst| std::fs::rename(src, dst),
+            |src, dst| paths.move_entry(src, dst),
         )
     }
 }

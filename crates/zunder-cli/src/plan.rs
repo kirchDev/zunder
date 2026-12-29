@@ -1,4 +1,4 @@
-use crate::{product::Product, scaffold};
+use crate::{brand, product::Product, scaffold};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -213,6 +213,11 @@ impl Plan {
             "pub const PUBLIC_KEY: Option<&str> = {trust};\npub const REPOSITORY: &str = {:?};\npub const TAG_PREFIX: &str = {:?};\npub const BIN: &str = {:?};\npub const NPM: &str = {:?};\npub const ENV: &str = {:?};\n",
             product.repository, product.tag_prefix, product.bin, product.npm, product.env
         );
+        let mut check = include_str!("../templates/check.sh.in").to_owned();
+        if let Some(source) = brand::generate(root, plan.baseline.contains_key(brand::OUTPUT))? {
+            plan.output(root, brand::OUTPUT, None, Some(source))?;
+            check.push_str("zunder status\n");
+        }
         for (path, wanted) in [
             ("deny.toml", Some(include_str!("../../../deny.toml").into())),
             ("src/release.rs", Some(identity)),
@@ -226,10 +231,7 @@ impl Plan {
                     )
                 }),
             ),
-            (
-                "scripts/check.sh",
-                Some(include_str!("../templates/check.sh.in").into()),
-            ),
+            ("scripts/check.sh", Some(check)),
         ] {
             plan.output(root, path, None, wanted)?;
         }

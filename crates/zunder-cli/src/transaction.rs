@@ -75,6 +75,7 @@ fn valid(entry: &Entry) -> bool {
             | "rust-toolchain.toml"
             | "deny.toml"
             | "src/release.rs"
+            | crate::brand::OUTPUT
             | "install.sh"
             | "release.pub"
             | "scripts/check.sh"

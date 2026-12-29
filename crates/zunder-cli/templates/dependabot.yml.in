@@ -3,6 +3,11 @@
     target-branch: dev
     schedule:
       interval: weekly
+    cooldown:
+      default-days: 3
+    labels: [dependencies, 'stack: rust']
+    commit-message:
+      prefix: 'fix(deps)'
     groups:
       zunder:
         patterns: ['zunder*']

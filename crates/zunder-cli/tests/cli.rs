@@ -129,6 +129,56 @@ fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>, u32)> {
 }
 
 #[test]
+fn sync_groups_zunder_updates_without_overwriting_local_jobs() {
+    use sha2::{Digest, Sha256};
+
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let policy = path.join(".github/dependabot.yml");
+    let generated = fs::read_to_string(&policy).unwrap();
+    let header = "version: 2\nupdates:\n";
+    let section = generated.strip_prefix(header).unwrap();
+    let template = include_str!("../templates/dependabot.yml.in");
+    assert_eq!(
+        section,
+        format!("# zunder:begin cargo\n{template}# zunder:end cargo\n")
+    );
+
+    // Simulate a managed section from before grouping, between local jobs.
+    let old = section.replace("      zunder:\n        patterns: ['zunder*']\n", "");
+    assert_ne!(old, section);
+    let npm = "  - package-ecosystem: npm\n    directory: /\n    schedule: {interval: daily}\n";
+    let actions = "  - package-ecosystem: github-actions\n    directory: /\n    schedule: {interval: monthly}\n";
+    fs::write(&policy, format!("{header}{npm}{old}{actions}")).unwrap();
+    let state = path.join(".zunder/state.json");
+    let mut baseline: serde_json::Value =
+        serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let digest: String = Sha256::digest(old.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    baseline["checksums"][".github/dependabot.yml#cargo"] = json!(digest);
+    fs::write(&state, baseline.to_string()).unwrap();
+
+    assert!(run(&path, &["sync"], 0).contains("change .github/dependabot.yml#cargo"));
+    assert_eq!(
+        fs::read_to_string(&policy).unwrap(),
+        format!("{header}{npm}{section}{actions}")
+    );
+    let synced = snapshot(&path);
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), synced);
+
+    edit(&policy, "zunder*", "zunder-term");
+    let edited = snapshot(&path);
+    for command in ["status", "sync"] {
+        assert!(run(&path, &[command], 1).contains("conflict .github/dependabot.yml#cargo"));
+        assert_eq!(snapshot(&path), edited);
+    }
+}
+
+#[test]
 fn sync_manages_cargo_deny_policy() {
     let tmp = tempdir().unwrap();
     let path = tmp.path().join("demo");
@@ -276,10 +326,28 @@ fn busy_for_every_competitor() {
         assert!(run(&path, &[command], 2).contains("busy"));
     }
     assert_eq!(before, snapshot(&path));
-    drop(lock);
+    // A concurrent fork can retain a copy until it execs.
+    let _inherited = lock.try_clone().unwrap();
+    lock.unlock().unwrap();
     run(&path, &["status"], 0);
     run(&path, &["new"], 2);
     assert_eq!(before, snapshot(&path));
+}
+
+#[test]
+fn generated_project_ships_both_platforms() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let platform = path.join(".zunder/framework/zunder-platform/src");
+    for module in [
+        "access.rs",
+        "access/unix.rs",
+        "access/windows.rs",
+        "replace.rs",
+    ] {
+        assert!(platform.join(module).is_file(), "missing {module}");
+    }
 }
 
 #[test]
@@ -290,10 +358,10 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "82f53243dfc6ee631afe77e35b19bc6d6b11030a");
+    assert_eq!(meta["revision"], "a24431611a6a7750e5e5a9c21bcfbd6645a08834");
     assert_eq!(
         meta["scaffold"],
-        "ad24bbad38be3e89355cfc69b1f7a7bf1ac0d08827f1f6bb0c874adcec4ba6d4"
+        "3df283a2daa78d64b64ef52add2d19fed167ae25df6212e44179e77e91478ed1"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
@@ -612,6 +680,231 @@ fn command_status_survives_closed_pipes() {
             .unwrap();
         assert_eq!(status.code(), Some(2), "{command}");
     }
+}
+
+fn palette() -> serde_json::Value {
+    json!({
+        "colors":{"accent":{"dark":"#38bdf8"}},
+        "terminal":{
+            "accent":{"ref":"colors.accent.dark","ansi256":75},
+            "info":{"rgb":"#010203","ansi256":0},
+            "success":{"rgb":"#040506","ansi256":255},
+            "warning":{"rgb":"#070809","ansi256":11},
+            "error":{"rgb":"#0a0b0c","ansi256":12}
+        }
+    })
+}
+
+#[test]
+fn sync_manages_terminal_palette() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("gitignore-sync");
+    run(&path, &["new"], 0);
+    let brand = path.join("docs/_assets/brand/brand.json");
+    fs::create_dir_all(brand.parent().unwrap()).unwrap();
+    fs::write(&brand, palette().to_string()).unwrap();
+    let generated = path.join("src/brand.rs");
+    assert!(run(&path, &["status"], 1).contains("change src/brand.rs"));
+    assert!(!generated.exists());
+    run(&path, &["sync"], 0);
+    let original = snapshot(&path);
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), original);
+    assert!(
+        fs::read_to_string(path.join("scripts/check.sh"))
+            .unwrap()
+            .contains("zunder status")
+    );
+    edit(&brand, "75", "209");
+    assert!(run(&path, &["status"], 1).contains("change src/brand.rs"));
+    run(&path, &["sync"], 0);
+    edit(&brand, "209", "75");
+    run(&path, &["sync"], 0);
+    assert_eq!(snapshot(&path), original);
+    fs::write(&generated, "local edits").unwrap();
+    let edited = snapshot(&path);
+    assert!(run(&path, &["sync"], 1).contains("conflict src/brand.rs"));
+    assert_eq!(snapshot(&path), edited);
+}
+
+#[test]
+fn validate_terminal_before_publishing_any_changes() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let brand = path.join("docs/_assets/brand/brand.json");
+    fs::create_dir_all(brand.parent().unwrap()).unwrap();
+    fs::write(
+        &brand,
+        include_str!("../../../docs/_assets/brand/brand.json"),
+    )
+    .unwrap();
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert!(!path.join("src/brand.rs").exists());
+    edit(path.join("Cargo.toml"), "kirchDev/demo", "kirchDev/changed");
+    for (pointer, value, field) in [
+        (
+            "/terminal",
+            json!({}),
+            "accent, info, success, warning, error",
+        ),
+        ("/terminal/info/rgb", json!("#ff00"), "terminal.info.rgb"),
+        (
+            "/terminal/accent/ref",
+            json!("colors.missing"),
+            "terminal.accent.ref",
+        ),
+        (
+            "/colors/accent/dark",
+            json!("#abcdefg"),
+            "terminal.accent.ref",
+        ),
+        (
+            "/terminal/error/ansi256",
+            json!(256),
+            "terminal.error.ansi256",
+        ),
+        (
+            "/terminal/warning/ansi256",
+            json!(-1),
+            "terminal.warning.ansi256",
+        ),
+        (
+            "/terminal/success/ansi256",
+            json!(1.5),
+            "terminal.success.ansi256",
+        ),
+        (
+            "/terminal",
+            {
+                let mut roles = palette()["terminal"].take();
+                roles["other"] = json!({});
+                roles
+            },
+            "terminal.other",
+        ),
+    ] {
+        let mut input = palette();
+        *input.pointer_mut(pointer).unwrap() = value;
+        fs::write(&brand, input.to_string()).unwrap();
+        let before = snapshot(&path);
+        let message = run(&path, &["sync"], 2);
+        assert!(message.contains(field), "{message}");
+        assert_eq!(snapshot(&path), before);
+    }
+}
+
+#[test]
+fn compiled_consumer_needs_no_brand_file_and_keeps_each_color_depth_independent() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("gis");
+    run(&path, &["new"], 0);
+    let brand = path.join("docs/_assets/brand/brand.json");
+    fs::create_dir_all(brand.parent().unwrap()).unwrap();
+    fs::write(
+        path.join("src/main.rs"),
+        r#"mod brand;
+use zunder::{App, Outcome, Role, Stream};
+#[derive(clap::Subcommand)]
+enum Tool {
+    #[command(flatten)]
+    Direct(Commands),
+    #[command(subcommand)]
+    More(Commands),
+}
+#[derive(clap::Subcommand)]
+enum Commands {
+    Show { path: String },
+    List { #[arg(short, long)] limit: Option<usize> },
+}
+fn main() -> std::process::ExitCode {
+    App::new("gis", "0.13.0", |_: Tool, globals| {
+        let mark = globals.style(Stream::Stdout, Role::Accent, "gis");
+        Outcome::Success(format!("{mark} ok\n"))
+    }).palette(brand::PALETTE).short_version().run()
+}"#,
+    )
+    .unwrap();
+
+    let build = |source: &serde_json::Value| {
+        fs::write(&brand, source.to_string()).unwrap();
+        run(&path, &["sync"], 0);
+        fs::remove_file(&brand).unwrap();
+        assert!(
+            Command::new(env!("CARGO"))
+                .current_dir(&path)
+                .env("CARGO_TARGET_DIR", tmp.path().join("target"))
+                .args(["build", "--offline"])
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    let invoke = |depth: &str, args: &[&str]| {
+        let output = Command::new(tmp.path().join("target/debug/gis"))
+            .env_clear()
+            .env("NO_COLOR", "1")
+            .env("COLORTERM", depth)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success() && output.stderr.is_empty());
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let render = |depth| invoke(depth, &["show", "path", "--color=always"]);
+    let mut source = palette();
+    build(&source);
+    check_usage_errors(&tmp.path().join("target/debug/gis"));
+    let rgb = render("truecolor");
+    let indexed = render("");
+    assert_eq!(rgb, "\x1b[38;2;56;189;248mgis\x1b[0m ok\n");
+    assert_eq!(indexed, "\x1b[38;5;75mgis\x1b[0m ok\n");
+    assert_eq!(invoke("truecolor", &["show", "path"]), "gis ok\n");
+    assert_eq!(invoke("truecolor", &["--color=always", "-v"]), "0.13.0\n");
+    source["terminal"]["accent"]["ansi256"] = json!(209);
+    build(&source);
+    assert_eq!(render("24bit"), rgb);
+    let changed = render("");
+    assert_eq!(changed, "\x1b[38;5;209mgis\x1b[0m ok\n");
+    source["colors"]["accent"]["dark"] = json!("#ff875f");
+    build(&source);
+    assert_eq!(render(""), changed);
+    assert_eq!(render("truecolor"), "\x1b[38;2;255;135;95mgis\x1b[0m ok\n");
+}
+
+fn check_usage_errors(bin: &Path) {
+    let mut failures = Vec::new();
+    for command in [
+        &["list"][..],
+        &["more", "list"],
+        &["show", "path"],
+        &["more", "show", "path"],
+    ] {
+        for unexpected in [&["-x", "10"][..], &["10"]] {
+            for (selector, colored) in [
+                (&["--color=never"][..], false),
+                (&["--json"], false),
+                (&["--format", "json"], false),
+                (&["--color", "always"], true),
+            ] {
+                let args = [command, unexpected, selector].concat();
+                let output = Command::new(bin)
+                    .env_clear()
+                    .env(if colored { "NO_COLOR" } else { "FORCE_COLOR" }, "1")
+                    .args(&args)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(2), "{args:?}");
+                assert!(output.stdout.is_empty(), "{args:?}");
+                let err = String::from_utf8(output.stderr).unwrap();
+                assert!(err.contains(unexpected[0]), "{args:?} {err:?}");
+                if err.contains('\x1b') != colored {
+                    failures.push(args);
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "wrong diagnostic color: {failures:?}");
 }
 
 fn previous_version(value: &str) -> serde_json::Value {
