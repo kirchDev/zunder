@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: CI zunder-update
+
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/ci-update.yml
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - crates/zunder-platform/**
+      - crates/zunder-update/**
+      - crates/zunder-version/**
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: zunder-update
+    uses: kirchDev/workflows/.github/workflows/_ci-rust.yml@1d7a1746b99aa4e6c717d044f37ea98d3a8f6bfc # v0.18.0
+    with:
+      working-directory: crates/zunder-update
+      platforms: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+      locked: true
+      cargo-deny: false
