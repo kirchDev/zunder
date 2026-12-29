@@ -8,8 +8,11 @@ use std::{
 use tempfile::tempdir;
 use zunder_registry::{Evidence, Registry};
 
+#[path = "fixtures/shell.rs"]
+mod installer_shell;
 #[path = "fixtures/pack.rs"]
 mod release_fixture;
+use installer_shell::shell_reads;
 
 fn status(output: &std::process::Output) -> u8 {
     u8::try_from(output.status.code().expect("process terminated by signal")).unwrap()
@@ -86,102 +89,6 @@ fn developer_cli_passes_only_the_search_path_to_policy() {
         .unwrap()
         .check(Some(&cli), None)
         .unwrap();
-}
-
-// The generated script binds locals with simple assignments, case arms and
-// for loops. Inspect each right-hand side before binding its destination.
-fn shell_reads(script: &str) -> Evidence {
-    fn identifier(text: &str) -> &str {
-        if !text.starts_with(|c: char| c.is_ascii_alphabetic() || c == '_') {
-            return "";
-        }
-        let end = text
-            .find(|c: char| !c.is_ascii_alphanumeric() && c != '_')
-            .unwrap_or(text.len());
-        &text[..end]
-    }
-
-    let mut evidence = Evidence::default();
-    let mut locals = std::collections::BTreeSet::new();
-    let mut literal = false;
-    for line in shell_statements(script) {
-        if !literal && line.starts_with('#') {
-            continue;
-        }
-        let mut quoted = false;
-        let mut chars = line.char_indices();
-        while let Some((i, ch)) = chars.next() {
-            if literal {
-                literal = ch != '\'';
-                continue;
-            }
-            match ch {
-                '#' if !quoted && (i == 0 || line[..i].ends_with(char::is_whitespace)) => break,
-                '\\' => {
-                    chars.next();
-                }
-                '\'' if !quoted => literal = true,
-                '"' => quoted = !quoted,
-                '$' => {
-                    let rest = chars.as_str();
-                    let name = identifier(
-                        rest.strip_prefix("{#")
-                            .or_else(|| rest.strip_prefix('{'))
-                            .unwrap_or(rest),
-                    );
-                    if !name.is_empty() && !locals.contains(name) {
-                        evidence.reads.insert(name.into());
-                    }
-                }
-                _ => {}
-            }
-        }
-        if literal {
-            continue;
-        }
-        if let Some(binding) = line.strip_prefix("for ") {
-            locals.insert(identifier(binding));
-        } else {
-            let assignment = line
-                .split_once(") ")
-                .filter(|(pattern, _)| !pattern.contains(char::is_whitespace))
-                .map_or(line, |(_, arm)| arm.trim_start());
-            if let Some((name, _)) = assignment.split_once('=')
-                && identifier(name) == name
-            {
-                locals.insert(name);
-            }
-        }
-    }
-    assert!(!literal, "installer: unterminated literal");
-    evidence
-}
-
-// The generated installer calls its multiline functions as simple commands,
-// in command substitutions or after a pipe. Their inputs are expanded on
-// invocation, after locals such as the release tag have been initialized.
-fn shell_statements(script: &str) -> Vec<&str> {
-    let mut lines = script.lines().map(str::trim_start);
-    let mut functions = std::collections::BTreeMap::new();
-    let mut statements = Vec::new();
-    while let Some(line) = lines.next() {
-        if let Some(name) = line.strip_suffix("() {") {
-            let body: Vec<_> = lines.by_ref().take_while(|line| *line != "}").collect();
-            functions.insert(name, body);
-            continue;
-        }
-        for (&name, body) in &functions {
-            if line.split_whitespace().next() == Some(name)
-                || line.contains(&format!("$({name} "))
-                || line.contains(&format!("$({name})"))
-                || line.contains(&format!("| {name})"))
-            {
-                statements.extend(body);
-            }
-        }
-        statements.push(line);
-    }
-    statements
 }
 
 // Make the selected request observable without reading a real environment
@@ -278,7 +185,7 @@ exit 39"#,
     }
 }
 
-const VALIDATION: &str = "validation failed (including --dir= for a listed release and --version=)";
+const INSTALL_FAILURE: &str = "validation failed (including --dir= for a listed release and --version=) or interruption handled by the INT, HUP or TERM trap";
 
 fn installer(
     script: &Path,
@@ -291,7 +198,8 @@ fn installer(
 ) -> Evidence {
     let tmp = tempdir().unwrap();
     let dir = tmp.path();
-    let mut evidence = shell_reads(&fs::read_to_string(script).unwrap());
+    let source = fs::read_to_string(script).unwrap();
+    let mut evidence = shell_reads(&source);
     // Route release requests to the signed local fixture and check the installed bytes.
     let bin = dir.join("bin");
     fs::create_dir(&bin).unwrap();
@@ -305,7 +213,10 @@ fn installer(
             .args(args)
             .current_dir(dir)
             .env_clear()
-            .env("FIXTURES", release.join("assets"))
+            .env(
+                "FIXTURES",
+                file.parent().unwrap().parent().unwrap().join("assets"),
+            )
             .env(
                 "EXPECTED_API",
                 format!("https://api.github.com/repos/kirchDev/{name}/releases/latest"),
@@ -335,7 +246,7 @@ fn installer(
             String::from_utf8_lossy(&output.stderr).contains(message),
             "{output:?}"
         );
-        evidence.exit("standard", "install", VALIDATION, status(&output));
+        evidence.exit("standard", "install", INSTALL_FAILURE, status(&output));
     };
     invalid(&[version], "Unsupported platform");
     shim(
@@ -365,6 +276,27 @@ fn installer(
     missing(&["--dir", ""], Some(&home), "missing directory");
     missing(&[version], None, "HOME");
     missing(&[version], Some(Path::new("")), "HOME");
+    // Interrupt only this disposable shell, at a point where its own EXIT
+    // and signal handlers have been installed. Never target a process group.
+    for signal in ["INT", "HUP", "TERM"] {
+        let interrupt = dir.join("interrupt.sh");
+        let body = source.replacen(
+            r#"cd "$work""#,
+            &format!("cd \"$work\"\nkill -s {signal} \"$$\"\nexit 97"),
+            1,
+        );
+        assert_ne!(source, body);
+        fs::write(&interrupt, body).unwrap();
+        let out = invoke(&interrupt, &[version], Some(&home));
+        assert!(out.stdout.is_empty() && out.stderr.is_empty(), "{out:?}");
+        assert!(
+            fs::read_dir(home.join(".local/bin"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        evidence.exit("standard", "install", INSTALL_FAILURE, status(&out));
+    }
     let exact = || run(&[version], Some(&home));
     for code in [17, 23] {
         shim(&bin, "curl", &format!("exit {code}"));
@@ -401,7 +333,7 @@ fi"#,
         String::from_utf8_lossy(&mismatch.stderr)
             .contains("wrong signature identity for SHA256SUMS")
     );
-    evidence.exit("standard", "install", VALIDATION, status(&mismatch));
+    evidence.exit("standard", "install", INSTALL_FAILURE, status(&mismatch));
     fs::copy(release.join("minisign"), bin.join("minisign")).unwrap();
     let wrong_mode = format!("case $1 in -tzf) echo {name};; esac");
     for body in ["echo mismatch", &wrong_mode] {
@@ -412,14 +344,42 @@ fi"#,
                 || String::from_utf8_lossy(&output.stderr).contains("expected one executable"),
             "{output:?}"
         );
-        evidence.exit("standard", "install", VALIDATION, status(&output));
+        evidence.exit("standard", "install", INSTALL_FAILURE, status(&output));
     }
     fs::remove_file(bin.join("tar")).unwrap();
     shim(&bin, "awk", "echo mismatch");
     let checksum = exact();
     assert!(String::from_utf8_lossy(&checksum.stderr).contains("checksum"));
-    evidence.exit("standard", "install", VALIDATION, status(&checksum));
+    evidence.exit("standard", "install", INSTALL_FAILURE, status(&checksum));
     fs::remove_file(bin.join("awk")).unwrap();
+    // Force only the executable check to fail, keeping both signed
+    // downloads, the digest and the archive listings on the success path.
+    shim(
+        &bin,
+        "tar",
+        r#"
+case "$1" in
+    -xOzf) printf '%s\n' '#!/bin/sh' 'echo unexpected-version' ;;
+    *) PATH=/usr/bin:/bin exec tar "$@" ;;
+esac"#,
+    );
+    let mut version_failure = |out: std::process::Output| {
+        assert_eq!(
+            out.stderr.trim_ascii_end(),
+            b"wrong executable version",
+            "{out:?}"
+        );
+        assert!(!home.join(".local/bin").join(name).exists());
+        evidence.exit("standard", "install", INSTALL_FAILURE, status(&out));
+    };
+    version_failure(exact());
+    fs::remove_file(bin.join("tar")).unwrap();
+    if name == "gitignore-sync" {
+        // This product's compatibility installer expects the bare version.
+        // Confirm how it handles the actual signed scaffold executable.
+        let generated = release.join("generated").join(name).join("install.sh");
+        version_failure(invoke(&generated, &[version], Some(&home)));
+    }
     for (args, dest) in [
         (&[][..], home.join(".local/bin")),
         (&["--dir", "nearby", version][..], dir.join("nearby")),
@@ -666,6 +626,23 @@ fn check_pair(name: &str) {
     assert_eq!(success.stdout, b"value\n");
     binary.exit("standard", "all", "success", status(&success));
     binary.exit("standard", "all", "error", status(&run(&["inspect"])));
+    if name == "gitignore-sync" {
+        let output = run(&["--version"]);
+        assert!(output.status.success());
+        assert_eq!(
+            output.stdout.trim_ascii_end(),
+            format!("{name} {version}").as_bytes()
+        );
+        let signed = dir.join("generated");
+        fs::create_dir(&signed).unwrap();
+        release_fixture::project_at(
+            &signed,
+            name,
+            prefix,
+            version,
+            &fs::read(&executable).unwrap(),
+        );
+    }
     let script = path.join("install.sh");
     for (shell, expected) in [
         ("/bin/sh", None),
@@ -693,40 +670,114 @@ fn check_pair(name: &str) {
         // Other validation failures still return 1, so a single changed
         // branch must leave separate evidence of the unexpected status.
         if name == "oak" {
+            check_shell_reads(&script, shell, &registry, &binary, evidence);
             let source = fs::read_to_string(&script).unwrap();
-            let changed = source.replace(
-                r#"die "wrong signature identity for $file""#,
-                r#"{ echo "wrong signature identity for $file" >&2; exit 9; }"#,
-            );
-            assert_ne!(source, changed);
-            let broken = path.join("drift.sh");
-            fs::write(&broken, changed).unwrap();
-            let error = registry
-                .check(Some(&binary), Some(&probe(&broken)))
-                .unwrap_err();
-            assert!(
-                error.contains("Installer") && error.contains("Fixed(9)"),
-                "{error}"
-            );
+            for (original, changed) in [
+                (
+                    r#"die "wrong signature identity for $file""#,
+                    r#"{ echo "wrong signature identity for $file" >&2; exit 9; }"#,
+                ),
+                (
+                    r#"die "wrong executable version""#,
+                    r#"{ echo "wrong executable version" >&2; exit 9; }"#,
+                ),
+                ("trap 'exit 1' INT HUP TERM", "trap 'exit 9' INT HUP TERM"),
+            ] {
+                let body = source.replace(original, changed);
+                assert_ne!(body, source);
+                let broken = path.join("drift.sh");
+                fs::write(&broken, body).unwrap();
+                let error = registry
+                    .check(Some(&binary), Some(&probe(&broken)))
+                    .unwrap_err();
+                assert!(
+                    error.contains("Installer") && error.contains("Fixed(9)"),
+                    "{original}: {error}"
+                );
+            }
         }
     }
 
-    let mut changed = fs::read_to_string(script).unwrap();
+    let changed = fs::read_to_string(script).unwrap();
     let mut without_pwd = shell_reads(&changed);
     assert!(without_pwd.reads.remove("PWD"));
     let error = registry
         .check(Some(&binary), Some(&without_pwd))
         .unwrap_err();
     assert!(error.contains("Installer") && error.contains("PWD"));
-    changed.push_str(
-        r#"
-echo "${https_proxy-}" > marker
-"#,
+}
+
+// Inject observable reads into a copy of the real generic installer.
+// Neither a curl-only assignment nor a function definition is itself a read.
+fn check_shell_reads(
+    script: &Path,
+    shell: &str,
+    registry: &Registry,
+    binary: &Evidence,
+    mut observed: Evidence,
+) {
+    let source = fs::read_to_string(script).unwrap();
+    let changed = source
+        .replacen(
+            "fetch() {",
+            r#"
+inactive() { echo "$NEVER_CALLED"; }
+# $(inactive)
+printf '%s' '$(inactive)' >/dev/null
+nested() { printf '%s' "$https_proxy" > "$HOME/nested"; }
+relay() {
+    nested
+}
+fetch() {
+    relay"#,
+            1,
+        )
+        .replacen(
+            r#"fetch "$release/$file" "$file""#,
+            r#"fetch "$release/$file" "$file"
+    printf '%s %s' "$GH_TOKEN" "$GITHUB_TOKEN" > "$HOME/inherited"
+    exit 0"#,
+            1,
+        );
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
+    let file = dir.join("observe.sh");
+    fs::write(&file, &changed).unwrap();
+    shim(
+        dir,
+        "uname",
+        r#"case $1 in -s) echo Linux;; -m) echo x86_64;; esac"#,
     );
-    let error = registry
-        .check(Some(&binary), Some(&shell_reads(&changed)))
-        .unwrap_err();
-    assert!(error.contains("Installer") && error.contains("https_proxy"));
+    shim(dir, "minisign", "exit 97");
+    shim(
+        dir,
+        "curl",
+        r#"test -z "$GH_TOKEN" && test -z "$GITHUB_TOKEN""#,
+    );
+    let output = Command::new(shell)
+        .arg0("sh")
+        .arg(file)
+        .arg("1.2.3")
+        .env_clear()
+        .current_dir(dir)
+        .env("HOME", dir)
+        .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+        .env("GH_TOKEN", "first")
+        .env("GITHUB_TOKEN", "second")
+        .env("https_proxy", "third")
+        .output()
+        .unwrap();
+    assert!(output.status.success() && output.stdout.is_empty() && output.stderr.is_empty());
+    assert_eq!(fs::read(dir.join("inherited")).unwrap(), b"first second");
+    assert_eq!(fs::read(dir.join("nested")).unwrap(), b"third");
+
+    observed.reads = shell_reads(&changed).reads;
+    for key in ["GH_TOKEN", "GITHUB_TOKEN", "https_proxy"] {
+        let error = registry.check(Some(binary), Some(&observed)).unwrap_err();
+        assert_eq!(error, format!("Installer: undeclared read {key}"));
+        assert!(observed.reads.remove(key));
+    }
+    registry.check(Some(binary), Some(&observed)).unwrap();
 }
 
 #[test]
@@ -793,4 +844,35 @@ perl -e '
         .map(String::from)
         .into()
     );
+}
+
+#[test]
+fn shell_scopes_cover_calls_and_substitutions_without_leaking_bindings() {
+    let script = r#"
+hidden() {
+    echo "$UNUSED"
+}
+leaf() { printf '%s' "$PARAM" "$deep"; }
+middle() {
+    PARAM='temporary value' leaf
+}
+outer() {
+    echo "$(printf x | middle)" # $(hidden)
+}
+ignored='$(hidden)'
+printf '%s' "\$(hidden)"
+value=$(SHORT=yes; outer)
+LOCAL="with spaces" OTHER="$input"
+echo "$SHORT" "$PARAM" "$LOCAL" "$OTHER"
+"#;
+    assert_eq!(
+        shell_reads(script).reads,
+        ["PARAM", "SHORT", "deep", "input"].map(String::from).into()
+    );
+}
+
+#[test]
+#[should_panic(expected = "recursive function")]
+fn recursive_shell_calls_cannot_silently_hide_reads() {
+    shell_reads("recur() { recur; }\nrecur");
 }

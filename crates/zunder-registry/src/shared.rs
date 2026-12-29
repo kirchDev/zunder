@@ -230,7 +230,7 @@ impl Registry {
                 install(Status::Fixed(0), "installed or help"),
                 install(
                     Status::Fixed(1),
-                    "validation failed (including --dir= for a listed release and --version=)",
+                    "validation failed (including --dir= for a listed release and --version=) or interruption handled by the INT, HUP or TERM trap",
                 ),
                 install(
                     Status::ShellExpansion,

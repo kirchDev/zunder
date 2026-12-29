@@ -68,13 +68,28 @@ runs the facade with completion or a palette enabled before counting those
 optional reads. Exercise the actual selector, word index and separator in
 fresh processes. Neither CLI currently selects a palette.
 
-The shell probe checks expansions after template substitution. It tracks
-simple assignments, case arms, loop variables, multiline literals and calls
-to the generated shell functions. Extend it when introducing new syntax.
+The shell probe checks expansions after template substitution. It follows
+nested calls and command substitutions, including branches a local install
+may skip. Standalone assignments persist. Assignments on a command such as
+`GH_TOKEN= curl` last only for that command. Text in comments and single
+quotes cannot invoke functions. A quoted trap action runs as shell code.
+The probe covers the generator's syntax. Extend it before introducing a
+new form. Recursive functions and dynamic evaluation fail the check.
+
 Verify an offline signed installation and check failures with local command
 doubles. The installer exits 1 on validation errors, including unlisted
-releases, unsupported platforms and a mismatched signature identity. An
-empty attached version (`--version=`) fails this validation. An empty attached
+releases, unsupported platforms and mismatches in the signature identity
+or executable version. The compatibility installer for gitignore-sync
+expects a bare version. The generated scaffold currently prints the binary
+name first, so that signed executable is rejected. Test the successful
+case with a payload matching the product's version output.
+
+Once the temporary directory exists and the signal handlers are installed,
+the installer exits 1 on INT, HUP or TERM and cleans up the directory. Test
+each signal inside an isolated copy of the script. Check that changing just
+the trap, signature or executable-version status breaks parity.
+
+An empty attached version (`--version=`) fails validation. An empty attached
 directory (`--dir=`) also fails with 1 after selecting a listed release.
 For a missing or empty `HOME` or a missing or empty **separate** argument
 to `--dir` or `--version`, the shell aborts during parameter expansion.

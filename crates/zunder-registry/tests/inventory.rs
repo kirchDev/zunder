@@ -184,7 +184,7 @@ fn scaffold_checks_the_pair_as_shipped() {
     let (env, exits) = registry.references();
     assert!(!env.contains("HOME") && !env.contains("TREE_LOG"));
     for row in [
-        "1 | validation failed (including --dir= for a listed release and --version=)",
+        "1 | validation failed (including --dir= for a listed release and --version=) or interruption handled by the INT, HUP or TERM trap",
         "0 | installed or help",
         "shell-dependent | missing or empty HOME or separate argument to --dir or --version (Dash 2, Bash as sh 1)",
         "pass-through | command failure",
