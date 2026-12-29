@@ -18,12 +18,12 @@ serde_json = "1"
 sha2 = "0.11"
 tempfile = "3"
 toml = "1"
-zunder-term = { path = "../zunder-term" }
-zunder-update = { path = "../zunder-update" }
+zunder-term = { version = "0.0.0", path = "../zunder-term" }
+zunder-update = { version = "0.0.0", path = "../zunder-update" }
 
 [target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["fs"] }
 
 [dev-dependencies]
 minisign = "0.11"
-zunder-testing = { path = "../zunder-testing" }
+zunder-testing = { version = "0.0.0", path = "../zunder-testing" }

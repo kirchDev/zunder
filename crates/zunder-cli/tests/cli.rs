@@ -129,6 +129,40 @@ fn snapshot(root: &Path) -> Vec<(std::path::PathBuf, Vec<u8>, u32)> {
 }
 
 #[test]
+fn sync_manages_cargo_deny_policy() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let policy = path.join("deny.toml");
+    let canonical = include_bytes!("../../../deny.toml").as_slice();
+    assert_eq!(fs::read(&policy).unwrap(), canonical);
+
+    // A project synced before the policy existed has no checksum for it.
+    let state = path.join(".zunder/state.json");
+    let mut old: serde_json::Value = serde_json::from_slice(&fs::read(&state).unwrap()).unwrap();
+    let checksums = old["checksums"].as_object_mut().unwrap();
+    assert!(checksums.remove("deny.toml").is_some());
+    fs::write(&state, old.to_string()).unwrap();
+    fs::remove_file(&policy).unwrap();
+    assert!(run(&path, &["sync"], 0).contains("change deny.toml"));
+    assert_eq!(fs::read(&policy).unwrap(), canonical);
+    let synced = snapshot(&path);
+    run(&path, &["sync"], 0);
+    assert_eq!(snapshot(&path), synced);
+
+    fs::write(&policy, "# local policy\n").unwrap();
+    let edited = snapshot(&path);
+    for command in ["status", "sync"] {
+        assert!(run(&path, &[command], 1).contains("conflict deny.toml"));
+        assert_eq!(snapshot(&path), edited);
+    }
+    fs::write(&policy, canonical).unwrap();
+    run(&path, &["sync"], 0);
+    run(&path, &["status"], 0);
+    assert_eq!(snapshot(&path), synced);
+}
+
+#[test]
 fn whole_plan() {
     let tmp = tempdir().unwrap();
     let path = tmp.path().join("demo");
@@ -256,10 +290,10 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "32ce6b4d44be6ea23cb879f785ba61d4826daf17");
+    assert_eq!(meta["revision"], "6a6c130c647f1767b372e2ba2368ec919b7c0928");
     assert_eq!(
         meta["scaffold"],
-        "97f2cd509be5f15cfb6379705bb7ada1b7a7c9a63fa8e9e7ba5f5d0eac332300"
+        "6d0e8db4de9d76a81982bc78f894ecee1eee48c9d8ffe21bd9e20247b522cc5d"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
