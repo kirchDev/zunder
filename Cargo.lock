@@ -1643,6 +1643,7 @@ name = "zunder-platform"
 version = "0.0.0"
 dependencies = [
  "rustix",
+ "tempfile",
  "windows-sys 0.101.0",
 ]
 
@@ -1675,12 +1676,15 @@ dependencies = [
  "flate2",
  "minisign",
  "rustix",
+ "serde",
  "serde_json",
  "sha2",
  "tar",
  "tempfile",
  "zunder",
+ "zunder-diagnostic",
  "zunder-mcp",
+ "zunder-output",
  "zunder-term",
  "zunder-update",
 ]
@@ -1698,6 +1702,7 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
+ "zunder-platform",
  "zunder-version",
 ]
 

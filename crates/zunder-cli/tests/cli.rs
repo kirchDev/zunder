@@ -276,10 +276,28 @@ fn busy_for_every_competitor() {
         assert!(run(&path, &[command], 2).contains("busy"));
     }
     assert_eq!(before, snapshot(&path));
-    drop(lock);
+    // A concurrent fork can retain a copy until it execs.
+    let _inherited = lock.try_clone().unwrap();
+    lock.unlock().unwrap();
     run(&path, &["status"], 0);
     run(&path, &["new"], 2);
     assert_eq!(before, snapshot(&path));
+}
+
+#[test]
+fn generated_project_ships_both_platforms() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let platform = path.join(".zunder/framework/zunder-platform/src");
+    for module in [
+        "access.rs",
+        "access/unix.rs",
+        "access/windows.rs",
+        "replace.rs",
+    ] {
+        assert!(platform.join(module).is_file(), "missing {module}");
+    }
 }
 
 #[test]
@@ -290,10 +308,10 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "6e7b94b388dc532c1bd1f9265df6f3743075f714");
+    assert_eq!(meta["revision"], "b150ba8c850b7fb0a29ab53aa8aa3d9f7df0c0e8");
     assert_eq!(
         meta["scaffold"],
-        "c05ba619e7c6808878948e01e68b87038aa82ed6b452e235f98841a5ece4a824"
+        "9780d7989132dafbde1ccf9850a53213c352967baa122012fa0076e29a54bed7"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
