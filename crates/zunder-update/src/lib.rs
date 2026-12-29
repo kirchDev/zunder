@@ -79,7 +79,17 @@ impl Product {
     }
 }
 
-fn exclusive(path: &std::path::Path) -> Result<std::fs::File, Error> {
+struct Exclusive(std::fs::File);
+
+impl Drop for Exclusive {
+    fn drop(&mut self) {
+        // A concurrent fork can keep a copy open until exec. Release the
+        // lock at the end of our operation even if that copy outlives it.
+        let _ = self.0.unlock();
+    }
+}
+
+fn exclusive(path: &std::path::Path) -> Result<Exclusive, Error> {
     use std::fs::File;
     let mut options = File::options();
     #[cfg(unix)]
@@ -102,13 +112,13 @@ fn exclusive(path: &std::path::Path) -> Result<std::fs::File, Error> {
     try_exclusive(file)
 }
 
-fn try_exclusive(file: std::fs::File) -> Result<std::fs::File, Error> {
+fn try_exclusive(file: std::fs::File) -> Result<Exclusive, Error> {
     use std::fs::TryLockError;
     file.try_lock().map_err(|e| match e {
         TryLockError::WouldBlock => Error::Busy,
         TryLockError::Error(e) => Error::Io(e),
     })?;
-    Ok(file)
+    Ok(Exclusive(file))
 }
 
 impl std::fmt::Display for Error {
