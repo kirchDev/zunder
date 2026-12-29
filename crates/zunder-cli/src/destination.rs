@@ -1,43 +1,9 @@
 use std::{
-    fs::{File, TryLockError},
-    io::{self, Error, ErrorKind},
+    fs::File,
+    io::{self, Error},
     path::Path,
 };
-
-fn lock(file: File, shared: bool) -> io::Result<File> {
-    let result = if shared {
-        file.try_lock_shared()
-    } else {
-        file.try_lock()
-    };
-    result.map_err(|e| match e {
-        TryLockError::WouldBlock => {
-            Error::other("busy: another command holds the destination lock")
-        }
-        TryLockError::Error(e) => e,
-    })?;
-    Ok(file)
-}
-
-// A directory lock survives publication by rename. Until the directory exists,
-// contenders also check the writer's reservation beside the destination.
-pub fn existing(root: &Path, shared: bool) -> io::Result<File> {
-    match File::open(root) {
-        Ok(file) if file.metadata()?.is_dir() => lock(file, shared),
-        Ok(_) => Err(Error::other("expected a project directory")),
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            if let Some(name) = root.file_name().and_then(|n| n.to_str()) {
-                let reservation = root.with_file_name(format!(".{name}.zunder-new.lock"));
-                if let Ok(file) = File::open(reservation) {
-                    lock(file, true)?;
-                }
-            }
-            Err(e)
-        }
-        Err(e) => Err(e),
-    }
-}
-
+use zunder_reference::writer::{existing, lock};
 #[cfg(any(target_os = "linux", target_vendor = "apple"))]
 pub fn create(
     root: &Path,

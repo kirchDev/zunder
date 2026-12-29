@@ -1,92 +1,10 @@
 use crate::{product::Product, scaffold};
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
-    fs,
     io::{self, Error, ErrorKind},
     path::Path,
 };
-
-pub const STATE: &str = ".zunder/state.json";
-
-#[derive(Deserialize, Serialize)]
-#[serde(deny_unknown_fields)]
-struct State {
-    schema: u32,
-    generator: String,
-    revision: String,
-    scaffold: String,
-    checksums: BTreeMap<String, String>,
-}
-
-impl State {
-    fn supported(&self) -> bool {
-        let hex =
-            |text: &str, len| text.len() == len && text.bytes().all(|b| b.is_ascii_hexdigit());
-        self.schema == 1
-            && self.generator.parse::<zunder_update::Version>().is_ok()
-            && hex(&self.revision, 40)
-            && hex(&self.scaffold, 64)
-            && self.checksums.values().all(|v| hex(v, 64))
-    }
-}
-
-pub fn checksum(bytes: &str) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub struct Image {
-    pub text: String,
-    pub mode: u32,
-}
-
-#[derive(Serialize, Deserialize)]
-pub struct Entry {
-    pub path: String,
-    pub before: Option<Image>,
-    pub after: Option<Image>,
-}
-
-fn read_bytes(root: &Path, path: &str) -> io::Result<Option<(Vec<u8>, u32)>> {
-    let file = root.join(path);
-    for parent in file.ancestors().skip(1).take_while(|d| *d != root) {
-        match fs::symlink_metadata(parent) {
-            Ok(m) if !m.is_dir() => return Err(Error::other(format!("unsafe parent for {path}"))),
-            Err(e) if e.kind() != ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-    }
-    let metadata = match fs::symlink_metadata(&file) {
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-        result => result?,
-    };
-    if !metadata.is_file() {
-        return Err(Error::other(format!("expected regular file: {path}")));
-    }
-    #[cfg(unix)]
-    let mode = {
-        use std::os::unix::fs::PermissionsExt;
-        metadata.permissions().mode() & 0o777
-    };
-    #[cfg(not(unix))]
-    let mode = 0o644;
-    let bytes = fs::read(file).map_err(|e| Error::new(e.kind(), format!("{path}: {e}")))?;
-    Ok(Some((bytes, mode)))
-}
-
-pub fn read(root: &Path, path: &str) -> io::Result<Option<Image>> {
-    let Some((bytes, mode)) = read_bytes(root, path)? else {
-        return Ok(None);
-    };
-    let text = String::from_utf8(bytes)
-        .map_err(|_| Error::new(ErrorKind::InvalidData, format!("invalid UTF-8 in {path}")))?;
-    Ok(Some(Image { text, mode }))
-}
+use zunder_reference::{Reference, writer::*};
 
 fn manifest(root: &Path) -> io::Result<(Product, Option<Image>)> {
     let (bytes, mode) =
@@ -125,7 +43,7 @@ pub struct Plan {
 }
 
 impl Plan {
-    pub fn read(root: &Path) -> io::Result<Self> {
+    pub fn read(root: &Path, create: bool) -> io::Result<Self> {
         let mut conflicts = vec![];
         let old = match read(root, STATE) {
             Err(e) if e.kind() == ErrorKind::InvalidData => {
@@ -231,6 +149,23 @@ impl Plan {
             Some(("cargo", "version: 2\nupdates:\n")),
             Some(include_str!("../templates/dependabot.yml.in").into()),
         )?;
+        for (path, hash) in &plan.baseline {
+            if zunder_reference::managed_path(path) {
+                plan.state.checksums.insert(path.clone(), hash.clone());
+            }
+        }
+        // A missing baseline can be reconstructed only for an unchanged starter.
+        // Never load consumer code during offline status or sync.
+        let starter = if create || (old.is_none() && root.join("docs/reference.md").try_exists()?) {
+            let app = crate::commands::app(product.bin.clone(), "0.1.0", |_, _| unreachable!());
+            Some(Reference::render(&app.command().map_err(Error::other)?))
+        } else {
+            None
+        };
+        match zunder_reference::plan(root, &product.bin, &mut plan.state, starter.as_ref()) {
+            Ok(entries) => plan.entries.extend(entries),
+            Err(error) => plan.conflicts.push(error.to_string()),
+        }
         let bytes = serde_json::to_string_pretty(&plan.state)? + "\n";
         if old.as_ref().map(|i| &i.text) != Some(&bytes) {
             plan.changes.push(STATE.into());
@@ -275,7 +210,7 @@ impl Plan {
         if current == wanted {
             return true;
         }
-        if current.map(checksum).as_ref() != self.baseline.get(id) {
+        if !can_replace(current, wanted, self.baseline.get(id)) {
             self.conflicts.push(id.into());
             return false;
         }
@@ -369,7 +304,14 @@ impl Plan {
         if !self.conflicts.is_empty() {
             return Ok(true);
         }
-        crate::transaction::apply(root, &self.entries)?;
+        if let Some(cargo) = self.entries.iter().find(|e| e.path == "Cargo.toml") {
+            Product::parse(&cargo.after.as_ref().unwrap().text)?;
+        }
+        #[cfg(all(test, unix))]
+        let hook = crate::recovery_tests::before_replace;
+        #[cfg(not(all(test, unix)))]
+        let hook = |_: &str| Ok(());
+        crate::transaction::apply(root, &self.entries, hook)?;
         Ok(false)
     }
 }

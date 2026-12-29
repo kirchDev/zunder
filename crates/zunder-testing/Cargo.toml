@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+zunder-reference = { version = "0.0.0", path = "../zunder-reference" }
 clap = "4.6"
 flate2 = "1"
 minisign = "0.11"
@@ -21,8 +22,13 @@ base64 = "0.22"
 rustix = { version = "1", features = ["process", "fs"] }
 
 [dev-dependencies]
+zunder = { version = "0.0.0", path = "../zunder" }
 zunder-mcp = { version = "0.0.0", path = "../zunder-mcp" }
 
 [[test]]
 name = "mcp"
+harness = false
+
+[[test]]
+name = "examples"
 harness = false

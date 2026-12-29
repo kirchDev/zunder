@@ -30,6 +30,8 @@ impl Outcome {
     }
 }
 
+#[cfg(feature = "completion")]
+mod completion;
 mod globals;
 mod scope;
 pub use globals::Globals;
@@ -49,6 +51,8 @@ type BuiltinHandler<'a> = Box<dyn FnOnce(&Command, &Globals) -> Outcome + 'a>;
 /// A single invocation of a tool with clap-derived subcommands.
 pub struct App<'a, C> {
     command: Command,
+    #[cfg(feature = "completion")]
+    completion: bool,
     short_version: bool,
     bare: Option<Box<dyn FnOnce() -> Outcome + 'a>>,
     formats: Vec<(&'static str, &'static str)>,
@@ -58,7 +62,7 @@ pub struct App<'a, C> {
 
 impl<'a, C: Subcommand> App<'a, C> {
     pub fn new(
-        name: &'static str,
+        name: impl Into<clap::builder::Str>,
         version: &'static str,
         handler: impl FnOnce(C, &Globals) -> Outcome + 'a,
     ) -> Self {
@@ -67,6 +71,8 @@ impl<'a, C: Subcommand> App<'a, C> {
             handler: Box::new(handler),
             builtins: Vec::new(),
             formats: Vec::new(),
+            #[cfg(feature = "completion")]
+            completion: false,
             short_version: false,
             bare: None,
         }
@@ -106,6 +112,41 @@ impl<'a, C: Subcommand> App<'a, C> {
         self
     }
 
+    /// Build the same validated clap tree as dispatch, without running any handler.
+    pub fn command(&self) -> Result<Command, String> {
+        self.compose(self.bare.is_none())
+            .map(|(command, _)| command)
+    }
+
+    /// Parse an invocation including argv[0], checking command-specific output
+    /// settings without calling a built-in or domain handler.
+    pub fn check_args(&self, args: &[String]) -> Result<(), String> {
+        let (command, tool) = self.compose(self.bare.is_none() || args.len() != 1)?;
+        let args = scope::options(&command, &tool, args.iter().map(OsString::from).collect());
+        match command.try_get_matches_from(args) {
+            Ok(matches) => Globals::resolve(&matches, &self.formats)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            Err(e) if !e.use_stderr() => Ok(()),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    fn compose(&self, required: bool) -> Result<(Command, Command), String> {
+        let mut tool = self.command.clone();
+        if self.short_version {
+            tool = tool.propagate_version(true);
+        }
+        let mut command = globals::install(
+            zunder_output::with_output(tool.clone()),
+            &globals::flags(self.short_version),
+        )
+        .subcommand_required(required);
+        validate(&command, &Inherited::default(), &mut tool)?.check_groups(&mut tool)?;
+        command.build();
+        Ok((command, tool))
+    }
+
     pub fn run(self) -> ExitCode {
         self.run_from(std::env::args_os(), std::io::stdout(), std::io::stderr())
     }
@@ -117,23 +158,21 @@ impl<'a, C: Subcommand> App<'a, C> {
         stdout: impl Write,
         stderr: impl Write,
     ) -> ExitCode {
-        let mut tool = self.command;
-        if self.short_version {
-            tool = tool.propagate_version(true);
-        }
-        self.command = globals::install(
-            zunder_output::with_output(tool.clone()),
-            &globals::flags(self.short_version),
-        );
-        if let Err(message) = validate(&self.command, &Inherited::default(), &mut tool)
-            .and_then(|ids| ids.check_groups(&mut tool))
-        {
-            return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
-        }
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-        let bare = self.bare.filter(|_| args.len() == 1);
-        self.command = self.command.subcommand_required(bare.is_none());
-        self.command.build();
+        let bare = self.bare.take().filter(|_| args.len() == 1);
+        let tool;
+        (self.command, tool) = match self.compose(bare.is_none()) {
+            Ok(commands) => commands,
+            Err(message) => {
+                return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
+            }
+        };
+        #[cfg(feature = "completion")]
+        if self.completion
+            && let Some(result) = completion::early(&mut self.command, &args)
+        {
+            return result.render(stdout, stderr);
+        }
         let args = scope::options(&self.command, &tool, args);
         let outcome = self
             .command
@@ -144,6 +183,15 @@ impl<'a, C: Subcommand> App<'a, C> {
                 }
                 let globals = Globals::resolve(&matches, &self.formats)?;
                 let selected = registered_subcommand(&matches).map(|(name, _)| name);
+                #[cfg(feature = "completion")]
+                if self.completion
+                    && let Some(("completion", sub)) = registered_subcommand(&matches)
+                {
+                    return Ok(completion::script(
+                        self.command.get_name(),
+                        sub.get_one::<String>("shell").unwrap(),
+                    ));
+                }
                 for (name, handler) in self.builtins {
                     if selected == Some(name) {
                         return Ok(handler(&self.command, &globals));

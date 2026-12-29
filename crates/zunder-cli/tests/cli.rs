@@ -39,6 +39,51 @@ fn offline_project() {
             .unwrap()
             .success()
     );
+    fs::write(path.join("README.md"), "Try `example inspect 'two words'`.").unwrap();
+    let built = snapshot(&path);
+    for _ in 0..2 {
+        let output = Command::new(env!("CARGO"))
+            .current_dir(&path)
+            .env("CARGO_TARGET_DIR", tmp.path().join("target"))
+            .args(["test", "--offline", "--locked", "check_reference"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{} {}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("test check_reference ... ok"));
+        assert_eq!(snapshot(&path), built);
+    }
+    let run_task = || {
+        Command::new(env!("CARGO"))
+            .current_dir(&path)
+            .env("CARGO_TARGET_DIR", tmp.path().join("target"))
+            .args(["run", "--offline", "--locked", "--example", "reference"])
+            .status()
+            .unwrap()
+    };
+    assert!(run_task().success());
+    assert_eq!(snapshot(&path), built);
+    let command = path.join("src/commands.rs");
+    edit(&command, "Inspect a value.", "Describe an input.");
+    let stale = Command::new(env!("CARGO"))
+        .current_dir(&path)
+        .env("CARGO_TARGET_DIR", tmp.path().join("target"))
+        .args(["test", "--offline", "--locked", "check_reference"])
+        .output()
+        .unwrap();
+    assert!(!stale.status.success());
+    assert!(String::from_utf8_lossy(&stale.stdout).contains("stale docs/reference.md"));
+    assert!(run_task().success());
+    assert!(
+        fs::read_to_string(path.join("docs/reference.md"))
+            .unwrap()
+            .contains("Describe an input")
+    );
+    run(&path, &["status"], 0);
     Mcp {
         tools: json!([{"name":"inspect","description":"Inspect a value",
             "inputSchema":{"type":"object","properties":{"value":{"type":"string","minLength":1}},"required":["value"],"additionalProperties":false},
@@ -293,7 +338,7 @@ fn portable_baseline() {
     assert_eq!(meta["revision"], "6a6c130c647f1767b372e2ba2368ec919b7c0928");
     assert_eq!(
         meta["scaffold"],
-        "6d0e8db4de9d76a81982bc78f894ecee1eee48c9d8ffe21bd9e20247b522cc5d"
+        "0986e38a8ae270edeabde4eaa82f5d7293fd81c940b6dc7dec1f207662ce3b1c"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
@@ -612,4 +657,143 @@ fn command_status_survives_closed_pipes() {
             .unwrap();
         assert_eq!(status.code(), Some(2), "{command}");
     }
+}
+
+#[test]
+fn offline_status_protects_the_generated_reference_and_skill_prose() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("demo");
+    run(&root, &["new"], 0);
+    let status = run(&root, &["status"], 0);
+    assert!(
+        status.contains("live command freshness not checked"),
+        "{status}"
+    );
+    for file in ["docs/reference.md", "man/demo.1", "skills/demo/SKILL.md"] {
+        let path = root.join(file);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("demo inspect") && text.contains("demo completion"));
+        fs::write(&path, text.replace("inspect", "stale")).unwrap();
+        let before = snapshot(&root);
+        for command in ["status", "sync"] {
+            assert!(run(&root, &[command], 1).contains(file));
+            assert_eq!(before, snapshot(&root));
+        }
+        fs::write(path, text).unwrap();
+    }
+    let skill = root.join("skills/demo/SKILL.md");
+    let text = fs::read_to_string(&skill).unwrap();
+    fs::write(&skill, format!("local note\n{text}after\n")).unwrap();
+    let before = snapshot(&root);
+    run(&root, &["status"], 0);
+    run(&root, &["sync"], 0);
+    assert_eq!(before, snapshot(&root));
+}
+
+#[test]
+fn refresh_and_read_only_checks_follow_a_flag_rename() {
+    use zunder::App;
+    use zunder_reference::{check, refresh};
+    #[derive(clap::Subcommand)]
+    enum Old {
+        Inspect {
+            #[arg(long)]
+            old: bool,
+        },
+    }
+    #[derive(clap::Subcommand)]
+    enum Current {
+        Inspect {
+            #[arg(long)]
+            new: bool,
+        },
+    }
+    let old = || App::new("demo", "1.0", |_: Old, _| panic!("dispatch")).completion();
+    let current = || App::new("demo", "1.0", |_: Current, _| panic!("dispatch")).completion();
+    if std::env::var_os("DEMO_COMPLETE").is_some() {
+        let mut bytes = vec![];
+        let status = current().run_from(
+            ["demo", "--", "demo", "inspect", "--"],
+            &mut bytes,
+            Vec::new(),
+        );
+        assert_eq!(status, std::process::ExitCode::SUCCESS);
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("--new") && !text.contains("--old"));
+        return;
+    }
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("demo");
+    run(&root, &["new"], 0);
+    refresh(&root, &old()).unwrap();
+    let skill = root.join("skills/demo/SKILL.md");
+    let original = fs::read_to_string(&skill).unwrap();
+    let guide = root.join("docs/guide.md");
+    fs::write(&guide, "See `demo inspect --old`.").unwrap();
+    fs::write(&skill, format!("before\n{original}after\n")).unwrap();
+    let before = snapshot(&root);
+    check(&root, &old(), &[]).unwrap();
+    assert!(
+        check(&root, &current(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("docs/reference.md")
+    );
+    assert_eq!(before, snapshot(&root));
+    for broken in [
+        "local prose".into(),
+        original.repeat(2),
+        original.replace("<!-- zunder:end reference -->", ""),
+        original.replace("<!-- zunder:begin reference -->", ""),
+        original.replace("--old", "--edit"),
+    ] {
+        fs::write(&skill, broken).unwrap();
+        let before = snapshot(&root);
+        assert!(
+            refresh(&root, &current())
+                .unwrap_err()
+                .to_string()
+                .contains("skills/demo/SKILL.md")
+        );
+        assert_eq!(before, snapshot(&root));
+    }
+    fs::write(&skill, format!("before\n{original}after\n")).unwrap();
+    refresh(&root, &current()).unwrap();
+    for file in ["docs/reference.md", "man/demo.1", "skills/demo/SKILL.md"] {
+        let text = fs::read_to_string(root.join(file))
+            .unwrap()
+            .replace(r"\-", "-");
+        assert!(text.contains("--new") && !text.contains("--old"), "{file}");
+    }
+    assert!(
+        Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "refresh_and_read_only_checks_follow_a_flag_rename"
+            ])
+            .env("DEMO_COMPLETE", "fish")
+            .status()
+            .unwrap()
+            .success()
+    );
+    let text = fs::read_to_string(&skill).unwrap();
+    assert!(text.starts_with("before\n") && text.ends_with("after\n"));
+    assert!(
+        check(&root, &current(), &[])
+            .unwrap_err()
+            .to_string()
+            .contains("docs/guide.md:1")
+    );
+    fs::write(&guide, "See `demo inspect --new`.").unwrap();
+    let before = snapshot(&root);
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| assert_eq!(check(&root, &current(), &[]).unwrap().len(), 1));
+        }
+    });
+    refresh(&root, &current()).unwrap();
+    assert_eq!(before, snapshot(&root));
+    run(&root, &["status"], 0);
+    refresh(&root, &old()).unwrap();
+    assert!(fs::read_to_string(&skill).unwrap().contains("--old"));
 }

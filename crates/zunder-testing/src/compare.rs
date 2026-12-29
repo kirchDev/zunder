@@ -159,6 +159,27 @@ impl Case {
         }
     }
 
+    /// One maintainer-reviewed read-only entry. Both the binary and the entire
+    /// argument vector come from the test, never from Markdown. Repeated mentions
+    /// of the same invocation authorize only one run.
+    pub fn run_read_only(
+        &self,
+        binary: &Path,
+        examples: &[zunder_reference::Example],
+    ) -> Result<bool, Failure> {
+        if !examples.iter().any(|e| e.matches(&self.tool, &self.args)) {
+            return Ok(false);
+        }
+        if !self.stdin.is_empty() || !self.expected.changes.is_empty() || self.timeout.is_zero() {
+            return Err(self.failure("example", Fault::Input));
+        }
+        let dir = tempfile::tempdir().map_err(|e| self.failure("setup", e.into()))?;
+        self.observe(&dir.path().join("case"), binary, false)
+            .and_then(|capture| self.expected.check(&self.files, capture, None))
+            .map_err(|e| self.failure("example", e))?;
+        Ok(true)
+    }
+
     /// Validate the reference against the independent expectation before starting the candidate.
     pub fn compare(&self, reference: &Path, candidate: &Path) -> Result<(), Failure> {
         self.run(reference, candidate, None, false)

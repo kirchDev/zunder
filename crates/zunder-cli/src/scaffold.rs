@@ -9,6 +9,8 @@ macro_rules! snapshot {
 }
 const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-cli/templates/main.rs.in",
+    "crates/zunder-cli/templates/commands.rs.in",
+    "crates/zunder-cli/templates/reference.rs.in",
     "crates/zunder-cli/templates/Cargo.toml.in",
     ".claude/settings.json",
     ".codex/rules/default.rules",
@@ -49,6 +51,12 @@ const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-version/Cargo.toml",
     "crates/zunder-version/src/lib.rs",
     "crates/zunder/Cargo.toml",
+    "crates/zunder-reference/Cargo.toml",
+    "crates/zunder-reference/src/lib.rs",
+    "crates/zunder-reference/src/examples.rs",
+    "crates/zunder-reference/src/writer.rs",
+    "crates/zunder-reference/src/transaction.rs",
+    "crates/zunder/src/completion.rs",
     "crates/zunder/src/globals.rs",
     "crates/zunder/src/lib.rs",
     "crates/zunder/src/scope.rs",
@@ -57,6 +65,8 @@ const FILES: &[(&str, &str)] = snapshot!(
 pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()> {
     for &(path, content) in FILES {
         let file = match path {
+            "crates/zunder-cli/templates/reference.rs.in" => root.join("examples/reference.rs"),
+            "crates/zunder-cli/templates/commands.rs.in" => root.join("src/commands.rs"),
             "crates/zunder-cli/templates/main.rs.in" => root.join("src/main.rs"),
             "crates/zunder-cli/templates/Cargo.toml.in" => root.join("Cargo.toml"),
             "crates/zunder-cli/templates/package.json.in" => root.join("package.json"),

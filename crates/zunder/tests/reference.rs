@@ -1,0 +1,138 @@
+use clap::Subcommand;
+use zunder::{App, Builtin};
+
+#[derive(Subcommand)]
+enum Tool {
+    #[command(subcommand, visible_alias = "i", alias = "internal")]
+    Item(Item),
+    Info,
+    #[command(hide = true)]
+    Private,
+}
+
+#[derive(Subcommand)]
+enum Item {
+    /// Display a *literal* item.
+    Show {
+        name: String,
+        #[arg(long, visible_alias="order", alias="internal-sort", value_parser=["asc", "desc"])]
+        sort: Option<String>,
+    },
+    Write,
+}
+
+fn app() -> App<'static, Tool> {
+    App::new("demo", "1.0", |_, _| panic!("dispatch"))
+        .builtin(Builtin::SelfUpdate, |_, _| panic!("update"))
+}
+
+#[test]
+fn public_help_matches_dispatch() {
+    let mut tree = app().command().unwrap();
+    let mut stdout = Vec::new();
+    assert_eq!(
+        app().run_from(["demo", "i", "show", "--help"], &mut stdout, Vec::new()),
+        std::process::ExitCode::SUCCESS
+    );
+    let show = tree
+        .find_subcommand_mut("item")
+        .unwrap()
+        .find_subcommand_mut("show")
+        .unwrap();
+    let help = show.render_help().to_string();
+    assert_eq!(String::from_utf8(stdout).unwrap().trim(), help.trim());
+    for name in [
+        "demo item show",
+        "<NAME>",
+        "--sort",
+        "asc",
+        "desc",
+        "--quiet",
+    ] {
+        assert!(help.contains(name), "{help}");
+    }
+    assert!(tree.find_subcommand("info").is_some());
+    assert!(tree.find_subcommand("self-update").is_some());
+}
+
+#[test]
+#[cfg(feature = "completion")]
+fn shell_registration_and_dynamic_candidates() {
+    use std::{
+        env,
+        process::{Command, ExitCode},
+    };
+    if env::var_os("DEMO_COMPLETE").is_some() {
+        for (path, prefix, wanted, hidden) in [
+            (vec![], "", "item", "private"),
+            (vec![], "priv", "", "private"),
+            (vec![], "intern", "", "internal"),
+            (vec!["i"], "sh", "show", "write"),
+            (vec!["item", "show"], "--", "--order", "--internal-sort"),
+            (vec!["item", "show"], "--s", "--sort", "--secret"),
+            (vec!["item", "show"], "--qui", "--quiet", "--secret"),
+        ] {
+            let mut out = vec![];
+            let args = ["demo", "--", "demo"]
+                .into_iter()
+                .chain(path)
+                .chain([prefix]);
+            assert_eq!(
+                app().completion().run_from(args, &mut out, Vec::new()),
+                ExitCode::SUCCESS
+            );
+            let text = String::from_utf8(out).unwrap();
+            assert!(
+                text.contains(wanted) && !text.contains(hidden),
+                "{prefix}: {text}"
+            );
+        }
+        return;
+    }
+    for shell in ["bash", "zsh", "fish", "powershell"] {
+        let mut out = vec![];
+        assert_eq!(
+            app()
+                .completion()
+                .run_from(["demo", "completion", shell], &mut out, Vec::new()),
+            ExitCode::SUCCESS
+        );
+        let text = String::from_utf8(out).unwrap();
+        assert!(
+            text.contains("DEMO_COMPLETE")
+                && text.contains(shell)
+                && !text.contains("Invoke-Expression"),
+            "{text}"
+        );
+        assert!(
+            Command::new(env::current_exe().unwrap())
+                .args(["--exact", "shell_registration_and_dynamic_candidates"])
+                .env("DEMO_COMPLETE", shell)
+                .status()
+                .unwrap()
+                .success()
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "completion")]
+fn completion_name_after_double_dash_is_external_data() {
+    #[derive(Subcommand)]
+    enum External {
+        #[command(external_subcommand)]
+        Other(Vec<String>),
+    }
+    let mut output = Vec::new();
+    let status = App::new("demo", "1.0", |External::Other(words), _| {
+        zunder::Outcome::Success(words.join(" "))
+    })
+    .completion()
+    .run_from(
+        ["demo", "--", "completion", "bash"],
+        &mut output,
+        Vec::new(),
+    );
+    assert_eq!(status, std::process::ExitCode::SUCCESS);
+    assert_eq!(output, b"completion bash");
+}
