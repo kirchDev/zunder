@@ -2,7 +2,7 @@ use crate::Effect;
 use std::{
     fs::File,
     io::{self, Read, Seek},
-    process::{Child, Command, Stdio},
+    process::{Command, Stdio},
     sync::atomic::{AtomicBool, Ordering},
     thread,
     time::Duration,
@@ -11,7 +11,7 @@ use std::{
 const MAX_READ_OUTPUT: u64 = 32 << 20;
 
 pub(crate) struct Process {
-    child: Child,
+    child: zunder_platform::OwnedChild,
     stdout: File,
     stderr: File,
 }
@@ -22,12 +22,13 @@ impl Process {
         // descriptor in a background process cannot hold a reader open.
         let stdout = tempfile::tempfile()?;
         let stderr = tempfile::tempfile()?;
-        let child = Command::new(std::env::current_exe()?)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(stdout.try_clone()?)
-            .stderr(stderr.try_clone()?)
-            .spawn()?;
+        let child = zunder_platform::OwnedChild::spawn(
+            Command::new(std::env::current_exe()?)
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(stdout.try_clone()?)
+                .stderr(stderr.try_clone()?),
+        )?;
         Ok(Self {
             child,
             stdout,
@@ -36,32 +37,32 @@ impl Process {
     }
 
     pub fn finish(
-        &mut self,
+        self,
         effect: Effect,
         cancelled: &AtomicBool,
-    ) -> io::Result<(Option<i32>, io::Take<&mut File>)> {
+    ) -> io::Result<(Option<i32>, io::Take<File>)> {
         let start = std::time::Instant::now();
         self.wait(effect, cancelled, || start.elapsed())
     }
 
     fn wait(
-        &mut self,
+        mut self,
         effect: Effect,
         cancelled: &AtomicBool,
         mut elapsed: impl FnMut() -> Duration,
-    ) -> io::Result<(Option<i32>, io::Take<&mut File>)> {
+    ) -> io::Result<(Option<i32>, io::Take<File>)> {
         let change = matches!(effect, Effect::Change { .. });
         let limit = Duration::from_secs(if change { 3600 } else { 300 });
-        loop {
-            let status = self.child.try_wait()?;
+        let mut child = self.child;
+        let result: io::Result<u64> = (|| loop {
+            let exited = child.exited()?;
             let stdout_len = self.stdout.metadata()?.len();
             if !change && stdout_len.saturating_add(self.stderr.metadata()?.len()) > MAX_READ_OUTPUT
             {
                 return Err(io::ErrorKind::FileTooLarge.into());
             }
-            if let Some(status) = status {
-                self.stdout.rewind()?;
-                return Ok((status.code(), (&mut self.stdout).take(stdout_len)));
+            if exited {
+                return Ok(stdout_len);
             }
             if effect == Effect::Local && cancelled.load(Ordering::Relaxed) {
                 return Err(io::ErrorKind::Interrupted.into());
@@ -71,16 +72,11 @@ impl Process {
                 return Err(io::ErrorKind::TimedOut.into());
             }
             thread::sleep((limit - now).min(Duration::from_millis(10)));
-        }
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        if !matches!(self.child.try_wait(), Ok(Some(_))) {
-            let _ = self.child.kill();
-            let _ = self.child.wait();
-        }
+        })();
+        let status = child.finish()?;
+        let length = result?;
+        self.stdout.rewind()?;
+        Ok((status.code(), self.stdout.take(length)))
     }
 }
 
@@ -101,7 +97,7 @@ mod tests {
             open_world: false,
         };
         for (effect, seconds) in [(Effect::Local, 300), (Effect::Remote, 300), (change, 3600)] {
-            let mut child = Process::spawn(&[
+            let child = Process::spawn(&[
                 "--ignored".into(),
                 "--exact".into(),
                 "process::tests::waiting_child".into(),

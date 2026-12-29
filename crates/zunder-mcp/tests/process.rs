@@ -133,7 +133,13 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
             .unwrap()
     );
     assert_eq!(io::stdin().read(&mut [0]).unwrap(), 0);
-    if input.starts_with("wait-") {
+    if input == "wait-1" {
+        fs::write(&input, []).unwrap();
+        Command::new(env::current_exe().unwrap())
+            .arg("leaf")
+            .status()
+            .unwrap();
+    } else if input.starts_with("wait-") {
         let lock = fs::File::create(format!("{input}.lock")).unwrap();
         lock.lock().unwrap();
         wait_for_release(&input);
@@ -548,6 +554,7 @@ fn scheduling() {
     for marker in ["wait-remote", "wait-1", "wait-2", "wait-3", "wait-first"] {
         c.barrier(marker);
     }
+    c.barrier("leaf-ready");
     c.call(json!(4), "change", "duplicate");
     assert_eq!(c.read()["error"]["code"], -32600);
     c.call(json!(5), "change", "wait-next");
@@ -596,6 +603,10 @@ fn scheduling() {
     c.barrier("wait-remote.done");
     assert!(!c.dir.path().join("wait-1.done").exists());
     assert_eq!(c.starts(), 8);
+    fs::File::open(c.dir.path().join("leaf-lock"))
+        .unwrap()
+        .try_lock()
+        .expect("cancelled descendant is still running");
 }
 
 fn eof() {
@@ -858,6 +869,13 @@ fn presentation_boundary() {
 
 fn main() -> ExitCode {
     match env::args().nth(1).as_deref() {
+        Some("leaf") => {
+            let lock = fs::File::create("leaf-lock").unwrap();
+            lock.lock().unwrap();
+            fs::write("leaf-ready", []).unwrap();
+            thread::sleep(Duration::from_secs(8));
+            ExitCode::SUCCESS
+        }
         Some("scheduled") => {
             let tools = [
                 LOCAL,
