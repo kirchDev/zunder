@@ -31,10 +31,14 @@ impl Outcome {
 }
 
 mod globals;
+mod info;
 mod scope;
 pub use globals::Globals;
+pub use info::Info;
+pub use zunder_config as config;
 #[cfg(feature = "update")]
 pub use zunder_update as update;
+pub use zunder_version::BuildIdentity;
 
 #[derive(Clone, Copy)]
 pub enum Builtin {
@@ -44,7 +48,12 @@ pub enum Builtin {
 }
 
 type Handler<'a, C> = Box<dyn FnOnce(C, &Globals) -> Outcome + 'a>;
-type BuiltinHandler<'a> = Box<dyn FnOnce(&Command, &Globals) -> Outcome + 'a>;
+type CustomHandler<'a> = Box<dyn FnOnce(&Command, &Globals) -> Outcome + 'a>;
+
+enum BuiltinHandler<'a> {
+    Custom(CustomHandler<'a>),
+    OfflineInfo(Info<'a>),
+}
 
 /// A single invocation of a tool with clap-derived subcommands.
 pub struct App<'a, C> {
@@ -96,7 +105,16 @@ impl<'a, C: Subcommand> App<'a, C> {
             Builtin::SelfUpdate => "self-update",
         };
         self.command = self.command.subcommand(Command::new(name));
-        self.builtins.push((name, Box::new(handler)));
+        self.builtins
+            .push((name, BuiltinHandler::Custom(Box::new(handler))));
+        self
+    }
+
+    /// Register the offline report in place of a custom Builtin::Info handler.
+    pub fn info(mut self, info: Info<'a>) -> Self {
+        self.command = self.command.subcommand(info.command());
+        self.builtins
+            .push(("info", BuiltinHandler::OfflineInfo(info)));
         self
     }
 
@@ -114,8 +132,8 @@ impl<'a, C: Subcommand> App<'a, C> {
     pub fn run_from(
         mut self,
         args: impl IntoIterator<Item = impl Into<OsString>>,
-        stdout: impl Write,
-        stderr: impl Write,
+        mut stdout: impl Write,
+        mut stderr: impl Write,
     ) -> ExitCode {
         let mut tool = self.command;
         if self.short_version {
@@ -140,29 +158,36 @@ impl<'a, C: Subcommand> App<'a, C> {
             .try_get_matches_from_mut(args)
             .and_then(|mut matches| {
                 if let Some(handler) = bare {
-                    return Ok(handler());
+                    return Ok(handler().render(&mut stdout, &mut stderr));
                 }
                 let globals = Globals::resolve(&matches, &self.formats)?;
                 let selected = registered_subcommand(&matches).map(|(name, _)| name);
                 for (name, handler) in self.builtins {
                     if selected == Some(name) {
-                        return Ok(handler(&self.command, &globals));
+                        return Ok(match handler {
+                            BuiltinHandler::Custom(run) => {
+                                run(&self.command, &globals).render(&mut stdout, &mut stderr)
+                            }
+                            BuiltinHandler::OfflineInfo(info) => {
+                                info.run(&self.command, &matches, &mut stdout, &mut stderr)
+                            }
+                        });
                     }
                 }
                 let command = C::from_arg_matches_mut(&mut matches)?;
-                Ok((self.handler)(command, &globals))
+                Ok((self.handler)(command, &globals).render(&mut stdout, &mut stderr))
             });
-        outcome
-            .unwrap_or_else(|error| {
+        outcome.unwrap_or_else(|error| {
+            let outcome =
                 if self.short_version && error.kind() == clap::error::ErrorKind::DisplayVersion {
                     Outcome::Success(format!("{}\n", self.command.get_version().unwrap()))
                 } else if error.use_stderr() {
                     Outcome::Error(error.to_string())
                 } else {
                     Outcome::Success(error.to_string())
-                }
-            })
-            .render(stdout, stderr)
+                };
+            outcome.render(stdout, stderr)
+        })
     }
 }
 

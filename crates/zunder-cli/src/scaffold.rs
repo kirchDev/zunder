@@ -20,6 +20,8 @@ const FILES: &[(&str, &str)] = snapshot!(
     ".gitignore",
     "rust-toolchain.toml",
     "LICENSE",
+    "crates/zunder-config/Cargo.toml",
+    "crates/zunder-config/src/lib.rs",
     "crates/zunder-diagnostic/Cargo.toml",
     "crates/zunder-diagnostic/src/lib.rs",
     "crates/zunder-mcp/Cargo.toml",
@@ -50,6 +52,7 @@ const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-version/src/lib.rs",
     "crates/zunder/Cargo.toml",
     "crates/zunder/src/globals.rs",
+    "crates/zunder/src/info.rs",
     "crates/zunder/src/lib.rs",
     "crates/zunder/src/scope.rs",
 );

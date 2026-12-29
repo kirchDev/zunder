@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use clap::Subcommand;
-use zunder::{App, Builtin, Globals, Outcome};
+use zunder::{App, BuildIdentity, Globals, Info, Outcome};
 
 #[derive(Subcommand)]
 enum Tool {
@@ -14,9 +14,14 @@ fn handle(Tool::Count { text }: Tool, _: &Globals) -> Outcome {
 }
 
 fn main() -> ExitCode {
-    App::new("demo", env!("CARGO_PKG_VERSION"), handle)
-        .builtin(Builtin::Info, |tree, _| {
-            Outcome::Success(tree.render_version())
-        })
+    let version = env!("CARGO_PKG_VERSION");
+    let build = BuildIdentity::development(
+        version,
+        Some("1"),
+        "0123456789abcdef0123456789abcdef01234567",
+    )
+    .expect("valid sample build");
+    App::new("demo", version, handle)
+        .info(Info::new(&build))
         .run()
 }

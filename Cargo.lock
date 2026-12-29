@@ -1567,9 +1567,15 @@ version = "0.0.0"
 dependencies = [
  "clap",
  "clap_lex",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "zunder-config",
+ "zunder-diagnostic",
  "zunder-output",
  "zunder-term",
  "zunder-update",
+ "zunder-version",
 ]
 
 [[package]]

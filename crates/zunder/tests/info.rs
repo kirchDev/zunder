@@ -1,0 +1,460 @@
+use clap::Subcommand;
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, fs, path::Path, process::ExitCode};
+use zunder::{App, BuildIdentity, Info, Outcome};
+use zunder_config::{Config, Loader, Source};
+
+#[derive(Subcommand)]
+enum Tool {
+    Validate,
+    Doctor,
+}
+
+fn sample<'a>(info: Info<'a>) -> App<'a, Tool> {
+    App::new("sample", "1.0.0", |command, _| match command {
+        Tool::Validate => Outcome::Success("validate\n".into()),
+        Tool::Doctor => Outcome::Success("doctor\n".into()),
+    })
+    .info(info)
+}
+
+fn capture<C: Subcommand>(app: App<C>, args: &[&str], status: u8) -> (String, String) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = app.run_from(args, &mut out, &mut err);
+    let streams = (
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    );
+    assert_eq!(code, ExitCode::from(status), "{streams:?}");
+    assert!(!format!("{streams:?}").contains("PRIVATE"));
+    streams
+}
+
+fn release() -> BuildIdentity {
+    BuildIdentity::release("1.0.0", Some("1.0.0")).unwrap()
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+#[serde(default)]
+struct Settings {
+    zone: String,
+    jobs: u32,
+    #[serde(rename = "PRIVATE_KEY")]
+    token: String,
+    hosts: BTreeMap<String, String>,
+}
+
+impl Config for Settings {
+    const FILES: &'static [&'static str] = &["sample.toml"];
+    const ENV: &'static str = "SAMPLE_CONFIG";
+    const XDG_DIR: &'static str = "sample";
+    type Trust = bool;
+    fn trust(&self, source: Source, _: Option<&Path>, key: &[String]) -> bool {
+        source == Source::Default || key == ["hosts"]
+    }
+    fn valid(&self) -> bool {
+        true
+    }
+    fn starter() -> Self {
+        Self::default()
+    }
+}
+
+#[test]
+fn config_uses_public_schema_order_and_parent_trust_without_values_or_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("PRIVATE.toml");
+    let bytes = "zone = 'PRIVATE_ZONE'\nPRIVATE_KEY = 'PRIVATE_TOKEN'\n[hosts]\nPRIVATE_HOST = 'PRIVATE_ADDR'";
+    fs::write(&file, bytes).unwrap();
+    let build = release();
+    let app = || {
+        sample(Info::new(&build).config(
+            Loader::<Settings>::new(dir.path()),
+            &[&["zone"], &["jobs"], &["hosts"]],
+            |trusted| if *trusted { "trusted" } else { "untrusted" },
+        ))
+    };
+    let args = ["sample", "info", "--config", "PRIVATE.toml", "-vv"];
+    let (out, err) = capture(app(), &[&args[..], &["--json"]].concat(), 0);
+    assert!(err.is_empty());
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        doc["data"]["config"],
+        json!({"keys":[
+        {"key":"zone","source":"flag","trust":"untrusted"},
+        {"key":"jobs","source":"default","trust":"trusted"},
+        {"key":"hosts","source":"flag","trust":"trusted"}
+    ],"omitted":true})
+    );
+    let (human, err) = capture(app(), &args, 0);
+    assert!(err.is_empty());
+    assert!(
+        human.contains("zone: flag (untrusted)\njobs: default (trusted)\nhosts: flag (trusted)\n")
+    );
+    assert!(human.contains("omitted"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), bytes);
+    let (out, _) = capture(app(), &["sample", "info", "--json"], 0);
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    let keys = doc["data"]["config"]["keys"].as_array().unwrap();
+    assert_eq!(keys.len(), 3);
+    assert!(
+        keys.iter()
+            .all(|key| key["source"] == "default" && key["trust"] == "trusted")
+    );
+}
+
+#[test]
+fn extension_cannot_replace_common_fields_and_only_its_failure_is_optional() {
+    let build = release();
+    let app = || {
+        sample(Info::new(&build).extension(|| {
+            Ok::<_, ()>(serde_json::Map::from_iter([
+                ("templateCount".into(), json!(42)),
+                ("version".into(), json!("custom")),
+                ("ok".into(), json!(false)),
+            ]))
+        }))
+    };
+    let (out, err) = capture(app(), &["sample", "info", "--json"], 0);
+    assert!(err.is_empty());
+    assert!(out.starts_with("{\"command\":\"info\",\"data\":{"));
+    assert!(out.ends_with("},\"ok\":true,\"schemaVersion\":1}\n"));
+    assert_eq!(
+        out,
+        capture(app(), &["sample", "--format", "json", "info"], 0).0
+    );
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    let data = &doc["data"];
+    assert_eq!(data["tool"], "sample");
+    assert_eq!(data["version"], "1.0.0");
+    assert_eq!(data["build"], "1.0.0");
+    assert!(data.get("templateCount").is_none());
+    assert_eq!(
+        data["extension"]["data"],
+        json!({"templateCount":42,"version":"custom","ok":false})
+    );
+    let (human, err) = capture(app(), &["sample", "info", "--output-schema=legacy"], 0);
+    assert!(human.contains("templateCount: 42"));
+    assert!(err.is_empty());
+
+    let dev = BuildIdentity::parse_development("2.0.0-dev.42+abcdef0").unwrap();
+    let other = || {
+        App::new("other", "2.0.0", |_: Tool, _| panic!())
+            .info(Info::new(&dev).extension(|| Err("PRIVATE extension failure")))
+    };
+    let (out, err) = capture(other(), &["other", "info", "--json", "-v"], 0);
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["ok"], true);
+    assert_eq!(doc["data"]["tool"], "other");
+    assert_eq!(doc["data"]["build"], "2.0.0-dev.42+abcdef0");
+    let extension = &doc["data"]["extension"];
+    assert_eq!(extension["available"], false);
+    assert_eq!(extension["error"]["code"], "info.extension_unavailable");
+    assert!(err.is_empty());
+    let (human, err) = capture(other(), &["other", "info", "--verbose"], 0);
+    assert!(human.contains("2.0.0-dev.42+abcdef0"));
+    assert!(human.contains("info.extension_unavailable"));
+    assert!(err.is_empty());
+}
+
+#[test]
+fn rejects_bad_selections_before_inspecting_optional_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("PRIVATE.toml");
+    fs::write(dir.path().join("sample.toml"), "jobs = 7").unwrap();
+    let build = release();
+    let app = || {
+        sample(
+            Info::new(&build)
+                .config(
+                    Loader::<Settings>::new(dir.path()),
+                    &[&["jobs"]],
+                    |_| "local",
+                )
+                .extension(|| -> Result<_, ()> { panic!("optional inspection ran") }),
+        )
+    };
+    for code in ["config.read", "config.invalid"] {
+        let args = ["sample", "info", "--config=PRIVATE.toml", "-vv"];
+        let (out, err) = capture(app(), &args, 2);
+        assert!(out.is_empty() && err.contains(code));
+        let (out, err) = capture(app(), &[&args[..], &["--json"]].concat(), 2);
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(doc["ok"], false);
+        assert_eq!(doc["error"]["code"], code);
+        assert!(doc.get("data").is_none() && err.is_empty());
+        fs::write(&file, "jobs = 'PRIVATE_VALUE'").unwrap();
+    }
+    let (out, err) = capture(
+        app(),
+        &["sample", "--json", "info", "--output-schema=legacy"],
+        2,
+    );
+    assert!(out.is_empty() && err.contains("legacy"));
+    assert!(capture(app(), &["sample", "--help"], 0).0.contains("info"));
+    for command in ["doctor", "validate"] {
+        assert_eq!(
+            capture(app(), &["sample", command], 0),
+            (format!("{command}\n"), String::new())
+        );
+    }
+    #[derive(Subcommand)]
+    enum Custom {
+        Info,
+    }
+    let custom = || {
+        App::new("other", "1.0.0", |_: Custom, _| {
+            Outcome::Success("own".into())
+        })
+    };
+    assert_eq!(capture(custom(), &["other", "info"], 0).0, "own");
+    let (out, err) = capture(custom().info(Info::new(&build)), &["other", "info"], 2);
+    assert!(out.is_empty() && err.contains("info"));
+}
+
+#[test]
+fn a_failed_write_preserves_the_prefix_without_replaying_or_leaking() {
+    #[derive(Default)]
+    struct Partial(Vec<u8>);
+    impl std::io::Write for Partial {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if !self.0.is_empty() {
+                return Err(std::io::Error::other("PRIVATE path"));
+            }
+            self.0.extend_from_slice(&buf[..10]);
+            Ok(10)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            panic!("flushed incomplete output")
+        }
+    }
+    let mut out = Partial::default();
+    let mut err = vec![];
+    let status = sample(Info::new(&release())).run_from(
+        ["sample", "info", "--json", "--verbose"],
+        &mut out,
+        &mut err,
+    );
+    assert_eq!(status, ExitCode::from(2));
+    assert_eq!(out.0, br#"{"command""#);
+    let err = String::from_utf8(err).unwrap();
+    assert!(err.contains("output.write") && !err.contains("PRIVATE"));
+}
+
+#[test]
+fn no_update_inputs_cannot_establish_ownership_or_currency() {
+    let (out, err) = capture(
+        sample(Info::new(&release())),
+        &["sample", "info", "--json"],
+        0,
+    );
+    assert!(err.is_empty());
+    let doc: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(doc["data"]["install"], "unknown");
+    assert_eq!(doc["data"].get("lastCheck"), Some(&Value::Null));
+}
+
+#[cfg(feature = "update")]
+mod updates {
+    use super::*;
+    use std::{cell::Cell, io::Cursor, time::Instant};
+    use zunder::update::*;
+
+    const INTERACTIVE: Notice = Notice {
+        human: true,
+        stdout_tty: true,
+        stderr_tty: true,
+        ci: false,
+        offline: false,
+        opt_out: false,
+    };
+    struct Lookup<'a>(&'a Cell<u32>);
+    impl Transport for Lookup<'_> {
+        type Body = Cursor<Vec<u8>>;
+        fn get(&mut self, _: &str, _: Instant) -> Result<Response<Self::Body>, Error> {
+            self.0.set(self.0.get() + 1);
+            if self.0.get() != 1 {
+                return Err(Error::Timeout);
+            }
+            Ok(Response::Ok {
+                body: Cursor::new(br#"{"tag_name":"v2.0.0"}"#.to_vec()),
+                length: None,
+            })
+        }
+    }
+
+    fn product(name: &str) -> Product {
+        Product::new(
+            &format!("kirchDev/{name}"),
+            name,
+            "x86_64-unknown-linux-musl",
+            "v",
+        )
+        .unwrap()
+    }
+
+    fn snapshot(dir: &Path) -> BTreeMap<std::path::PathBuf, Vec<u8>> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let bytes = fs::read(&path).unwrap();
+                (path, bytes)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn offline_even_with_interactive_notices_and_a_failed_refresh() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let build = release();
+        let p = product("sample");
+        let calls = Cell::new(0);
+        let run = |now, args: &[&str]| {
+            let mut notices = Vec::new();
+            let app = App::new("sample", "1.0.0", |_: Tool, _| {
+                Client::new(&p, Lookup(&calls)).notice(
+                    cache,
+                    now,
+                    INTERACTIVE,
+                    build.version(),
+                    &mut notices,
+                );
+                Outcome::Success(String::new())
+            })
+            .info(Info::new(&build).updates(&p, cache, None));
+            let (out, err) = capture(app, args, 0);
+            assert!(err.is_empty());
+            (out, notices)
+        };
+        let info = ["sample", "info"];
+        assert!(run(1, &info).0.contains("Last check: unavailable"));
+        assert!(snapshot(cache).is_empty());
+        assert_eq!(calls.get(), 0);
+        assert!(!run(10, &["sample", "doctor"]).1.is_empty());
+        let before = snapshot(cache);
+        let (human, notices) = run(11, &info);
+        assert!(notices.is_empty() && !human.contains("is available"));
+        assert!(human.contains("Last check: 2.0.0 at 10 (newer)"));
+        assert_eq!(run(86411, &info).0, human);
+        assert_eq!(calls.get(), 1);
+        assert_eq!(snapshot(cache), before);
+        run(86411, &["sample", "validate"]);
+        let failed = snapshot(cache);
+        let (out, notices) = run(200000, &["sample", "info", "--json"]);
+        assert!(notices.is_empty());
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            doc["data"]["lastCheck"],
+            json!({"version":"2.0.0","checkedAt":10,"comparison":"newer"})
+        );
+        assert_eq!(snapshot(cache), failed);
+        assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn readers_see_only_complete_checks_for_the_selected_product() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path();
+        let p = product("sample");
+        let other = product("other");
+        let build = release();
+        let calls = Cell::new(0);
+        Client::new(&p, Lookup(&calls)).notice(
+            cache,
+            10,
+            INTERACTIVE,
+            build.version(),
+            std::io::sink(),
+        );
+        let file = snapshot(cache)
+            .into_keys()
+            .find(|f| f.extension().is_none())
+            .unwrap();
+        let read = |name, product| {
+            let app = App::new(name, "1.0.0", |_: Tool, _| panic!())
+                .info(Info::new(&build).updates(product, cache, None));
+            let (out, err) = capture(app, &[name, "info", "--json"], 0);
+            assert!(err.is_empty());
+            let doc: Value = serde_json::from_str(&out).unwrap();
+            doc["data"]["lastCheck"].clone()
+        };
+        for incomplete in [
+            r#"{"attempt":99}"#,
+            r#"{"valid":[10,"2.0.0"]}"#,
+            r#"{"attempt":9,"valid":[10,"2.0.0"]}"#,
+            r#"{"attempt":10,"valid":[10,"PRIVATE"]}"#,
+            r#"{"attempt":10,"valid":[10,"#,
+        ] {
+            fs::write(&file, incomplete).unwrap();
+            let before = snapshot(cache);
+            assert!(read("sample", &p).is_null());
+            assert_eq!(snapshot(cache), before);
+        }
+        let records = [
+            (
+                r#"{"attempt":11,"valid":[11,"1.0.0"]}"#,
+                json!({"checkedAt":11,"version":"1.0.0","comparison":"same"}),
+            ),
+            (
+                r#"{"attempt":22,"valid":[22,"0.9.0"]}"#,
+                json!({"checkedAt":22,"version":"0.9.0","comparison":"older"}),
+            ),
+        ];
+        for (record, expected) in &records {
+            fs::write(&file, record).unwrap();
+            assert_eq!(read("sample", &p), *expected);
+        }
+        let barrier = std::sync::Barrier::new(3);
+        std::thread::scope(|scope| {
+            for _ in 0..2 {
+                scope.spawn(|| {
+                    barrier.wait();
+                    for _ in 0..32 {
+                        let check = read("sample", &p);
+                        assert!(check.is_null() || records.iter().any(|(_, v)| v == &check));
+                        assert!(read("other", &other).is_null());
+                    }
+                });
+            }
+            barrier.wait();
+            for (record, _) in records.iter().cycle().take(128) {
+                let staged = tempfile::NamedTempFile::new_in(cache).unwrap();
+                fs::write(staged.path(), record).unwrap();
+                staged.persist(&file).unwrap();
+            }
+        });
+        assert_eq!(snapshot(cache).len(), 2);
+        assert_eq!(fs::read_to_string(&file).unwrap(), records[1].0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn local_ownership_evidence_is_never_an_update_or_repair() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        let build = release();
+        let p = product("sample");
+        let bin = dir.join("sample");
+        fs::write(&bin, "local").unwrap();
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o700)).unwrap();
+        let install = Installation::new(dir, build.clone(), b"local").unwrap();
+        let check = |owner, expected| {
+            let before = snapshot(dir);
+            let app = sample(Info::new(&build).updates(&p, dir, Some((&install, owner))));
+            let (out, err) = capture(app, &["sample", "info", "--json"], 0);
+            assert!(err.is_empty());
+            let doc: Value = serde_json::from_str(&out).unwrap();
+            assert_eq!(doc["data"]["install"], expected);
+            assert_eq!(snapshot(dir), before);
+        };
+        check(Ownership::Managed, "managed");
+        check(Ownership::Unmanaged, "receiptless");
+        check(Ownership::Conflict, "conflict");
+        check(Ownership::Unknown, "unknown");
+        fs::write(dir.join(".sample.updating"), "PRIVATE journal").unwrap();
+        check(Ownership::Unmanaged, "interrupted");
+    }
+}

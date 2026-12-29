@@ -63,6 +63,7 @@ impl<C: Config> Loaded<C> {
         path: &mut Vec<String>,
         source: Source,
         file: Option<&Path>,
+        parents: &[&[&str]],
     ) -> Result<(), ()> {
         // Serde accepts positional structs and numeric field indices. Neither
         // can be matched to the named fields used for provenance.
@@ -74,9 +75,9 @@ impl<C: Config> Loaded<C> {
                 return Err(());
             }
         }
-        match value {
+        let container = match value {
             Value::Option(Some(inner)) | Value::Newtype(inner) => {
-                return self.record(inner, raw, path, source, file);
+                return self.record(inner, raw, path, source, file, parents);
             }
             Value::Map(map) if !map.is_empty() => {
                 for (key, child) in map {
@@ -88,9 +89,10 @@ impl<C: Config> Loaded<C> {
                         _ => None,
                     };
                     path.push(name.clone());
-                    self.record(child, input, path, source, file)?;
+                    self.record(child, input, path, source, file, parents)?;
                     path.pop();
                 }
+                true
             }
             Value::Seq(items) if !items.is_empty() => {
                 for (i, child) in items.iter().enumerate() {
@@ -99,26 +101,28 @@ impl<C: Config> Loaded<C> {
                         _ => None,
                     };
                     path.push(i.to_string());
-                    self.record(child, input, path, source, file)?;
+                    self.record(child, input, path, source, file, parents)?;
                     path.pop();
                 }
+                true
             }
-            _ => {
-                let (source, file) = if raw.is_some() {
-                    (source, file)
-                } else {
-                    (Source::Default, None)
-                };
-                let trust = self.value.trust(source, file, path);
-                self.origins.insert(
-                    path.clone(),
-                    Origin {
-                        source,
-                        file: file.map(Path::to_owned),
-                        trust,
-                    },
-                );
-            }
+            _ => false,
+        };
+        if !container || parents.iter().any(|key| path.as_slice() == *key) {
+            let (source, file) = if raw.is_some() {
+                (source, file)
+            } else {
+                (Source::Default, None)
+            };
+            let trust = self.value.trust(source, file, path);
+            self.origins.insert(
+                path.clone(),
+                Origin {
+                    source,
+                    file: file.map(Path::to_owned),
+                    trust,
+                },
+            );
         }
         Ok(())
     }
@@ -187,18 +191,28 @@ impl<C: Config> Loader<C> {
     }
 
     pub fn load(&self, flag: Option<&Path>) -> Result<Loaded<C>, Diagnostic> {
+        self.load_with_parents(flag, &[])
+    }
+
+    /// Also assess the selected containers themselves. A map's source and trust
+    /// cannot be inferred from its children, which can include defaults.
+    pub fn load_with_parents(
+        &self,
+        flag: Option<&Path>,
+        parents: &[&[&str]],
+    ) -> Result<Loaded<C>, Diagnostic> {
         match self.discover(flag)? {
-            Some((source, path)) => Self::read(source, &path),
-            None => decode("", Source::Default, None),
+            Some((source, path)) => Self::read(source, &path, parents),
+            None => decode("", Source::Default, None, parents),
         }
     }
 
     pub fn validate(&self, flag: Option<&Path>) -> Result<Loaded<C>, Diagnostic> {
         let (source, path) = self.discover(flag)?.ok_or_else(missing)?;
-        Self::read(source, &path)
+        Self::read(source, &path, &[])
     }
 
-    fn read(source: Source, path: &Path) -> Result<Loaded<C>, Diagnostic> {
+    fn read(source: Source, path: &Path, parents: &[&[&str]]) -> Result<Loaded<C>, Diagnostic> {
         let error = || {
             Diagnostic::new(
                 "config.read",
@@ -217,7 +231,7 @@ impl<C: Config> Loader<C> {
         }
         let mut text = String::new();
         std::io::Read::read_to_string(&mut file, &mut text).map_err(|_| error())?;
-        decode(&text, source, Some(path))
+        decode(&text, source, Some(path), parents)
     }
 }
 
@@ -225,6 +239,7 @@ fn decode<C: Config>(
     text: &str,
     source: Source,
     file: Option<&Path>,
+    parents: &[&[&str]],
 ) -> Result<Loaded<C>, Diagnostic> {
     // Parser errors can contain the entire input, including credentials.
     let error = || {
@@ -267,7 +282,14 @@ fn decode<C: Config>(
         origins: BTreeMap::new(),
     };
     loaded
-        .record(&effective, Some(&raw), &mut Vec::new(), source, file)
+        .record(
+            &effective,
+            Some(&raw),
+            &mut Vec::new(),
+            source,
+            file,
+            parents,
+        )
         .map_err(|_| error())?;
     Ok(loaded)
 }
@@ -344,7 +366,7 @@ impl<C: Config> Loader<C> {
         };
         let dir = target.parent().ok_or_else(error)?;
         let text = toml::to_string_pretty(&C::starter()).map_err(|_| error())?;
-        decode::<C>(&text, Source::Flag, Some(&target))?;
+        decode::<C>(&text, Source::Flag, Some(&target), &[])?;
         let mut stage = tempfile::NamedTempFile::new_in(dir).map_err(|_| error())?;
         stage.write_all(text.as_bytes()).map_err(|_| error())?;
         stage.as_file().sync_all().map_err(|_| error())?;
