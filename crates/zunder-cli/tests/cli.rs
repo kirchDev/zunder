@@ -403,10 +403,10 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "8e266176411d9d64b9a1dce3e1075e4b29f32a2d");
+    assert_eq!(meta["revision"], "fbabaf2822e30721a45b749665704c740cd72ee6");
     assert_eq!(
         meta["scaffold"],
-        "71056649b32197382fd2932f18918cb0391a7d5bc85f2b6901aa5cc7120389f8"
+        "782816be68f5631dadcba73b106bc012aa6ede343a6fd3e14a05e2c8c4c5627c"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
