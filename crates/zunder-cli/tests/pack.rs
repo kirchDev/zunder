@@ -223,6 +223,123 @@ fn formula_preserves_custom_ruby() {
     assert!(!root.join("out/Formula/demo.rb").exists());
 }
 
+#[test]
+fn formula_preserves_release_lookalikes_in_caveats() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    fixture(root, b"demo");
+    run(&mut pack(root));
+    let path = root.join("out/Formula/demo.rb");
+    let generated = fs::read_to_string(&path).unwrap();
+    fs::remove_dir_all(root.join("out")).unwrap();
+    let tap = generated.replace("  version \"0.1.0\"\n", "");
+    let caveats = r#"  def caveats
+    <<~EOS
+      version "0.0.1"
+  end
+      url "handwritten"
+      sha256 "example"
+    EOS
+  end
+  def install"#;
+    let old = root.join("old.rb");
+    let tap = tap.replace("  def install", caveats).replace('\n', "\r\n");
+    let prior = tap.replace("v0.1.0/", "v0.0.1/");
+    fs::write(&old, &prior).unwrap();
+    run(pack(root).arg("--formula").arg(&old));
+    assert_eq!(fs::read_to_string(path).unwrap(), tap);
+    assert_eq!(fs::read_to_string(old).unwrap(), prior);
+}
+
+#[test]
+fn formula_rejects_unsupported_version_declarations() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    fixture(root, b"demo");
+    run(&mut pack(root));
+    let generated = fs::read_to_string(root.join("out/Formula/demo.rb")).unwrap();
+    fs::remove_dir_all(root.join("out")).unwrap();
+    let old = root.join("old.rb");
+    for declaration in [
+        r#"version("0.0.1")"#,
+        r#"version '0.0.1'"#,
+        r#"self.version "0.0.1""#,
+        r#"version "0.0.1"; version "0.0.1""#,
+    ] {
+        let prior = generated
+            .replace("v0.1.0/", "v0.0.1/")
+            .replace("version \"0.1.0\"", declaration);
+        fs::write(&old, &prior).unwrap();
+        let result = pack(root).arg("--formula").arg(&old).output().unwrap();
+        assert!(!result.status.success(), "{declaration}");
+        assert!(!root.join("out").exists());
+        assert_eq!(fs::read_to_string(&old).unwrap(), prior);
+    }
+}
+
+#[test]
+fn formula_matches_each_archive_and_digest_to_one_selector() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path();
+    let bin = "forgemap";
+    let (keys, tag, targets) = prepare_product(root, bin, "1.2.3");
+    release(
+        &root.join("assets"),
+        &keys,
+        bin,
+        &tag,
+        targets,
+        b"demo",
+        false,
+    );
+    let command = || product_pack(root, bin, "1.2.3", &tag, targets);
+    run(&mut command());
+    let path = root.join("out/Formula/forgemap.rb");
+    let generated = fs::read_to_string(&path).unwrap();
+    fs::remove_dir_all(root.join("out")).unwrap();
+    let old = root.join("old.rb");
+    // The tap groups two architectures under each system and infers the version.
+    let grouped = generated
+        .replace("  version \"1.2.3\"\n", "")
+        .replace("  end\n  on_macos do\n    on_arm", "    on_arm")
+        .replace("  end\n  on_linux do\n    on_arm", "    on_arm");
+    let prior = grouped.replace("v1.2.3/", "v0.27.0/");
+    for bad in [
+        prior.replace("on_macos do\n    on_intel do", "on_macos do\n    on_arm do"),
+        prior.replace("on_arm do", "on_intel do"),
+        prior.replace("on_macos do", "on_linux do"),
+        prior.replace("on_linux do", "on_windows do"),
+        prior.replace("on_intel do", ""),
+        prior.replace("on_macos do", ""),
+        prior.replace("on_arm do", "on_intel do\n    end\n    on_arm do"),
+        prior.replace("      sha256", "    end\n      sha256"),
+        prior
+            .replace("on_intel do", "on_temp do")
+            .replace("on_arm do", "on_intel do")
+            .replace("on_temp do", "on_arm do"),
+    ] {
+        fs::write(&old, &bad).unwrap();
+        let result = command().arg("--formula").arg(&old).output().unwrap();
+        assert!(!result.status.success(), "{bad}");
+        assert!(!root.join("out").exists());
+        assert_eq!(fs::read_to_string(&old).unwrap(), bad);
+    }
+    for text in [grouped, generated] {
+        let prior = text.replace("1.2.3", "0.27.0");
+        let digest = text
+            .split("sha256 \"")
+            .nth(1)
+            .unwrap()
+            .split('"')
+            .next()
+            .unwrap();
+        fs::write(&old, prior.replace(digest, &"0".repeat(64))).unwrap();
+        run(command().arg("--formula").arg(&old));
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        fs::remove_dir_all(root.join("out")).unwrap();
+    }
+}
+
 fn tool(path: &Path, script: &str) {
     fs::write(path, format!("#!/bin/sh\nset -eu\n{script}\n")).unwrap();
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
