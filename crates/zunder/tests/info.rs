@@ -323,6 +323,167 @@ fn skipped_flattened_fields_use_input_presence_at_the_root_and_in_sections() {
     }
 }
 
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct Mixed {
+    nested: Option<MixedSection>,
+    #[serde(flatten)]
+    shared: Shared,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct MixedSection {
+    worker: Option<Box<MixedSection>>,
+    #[serde(flatten)]
+    common: Common,
+    #[serde(flatten)]
+    extras: BTreeMap<String, String>,
+}
+
+#[derive(Default, serde::Deserialize, serde::Serialize)]
+struct Shared {
+    #[serde(default)]
+    pools: BTreeMap<String, Server>,
+    cluster: Option<MixedSection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    server: Option<Server>,
+}
+
+impl Config for Mixed {
+    const FILES: &'static [&'static str] = Settings::FILES;
+    const ENV: &'static str = Settings::ENV;
+    const XDG_DIR: &'static str = Settings::XDG_DIR;
+    type Trust = bool;
+
+    fn trust(&self, source: Source, file: Option<&Path>, key: &[String]) -> bool {
+        (key == ["server", "threads"]
+            || key == ["cluster", "zone"]
+            || key == ["nested", "zone"]
+            || key == ["nested", "worker", "zone"])
+            && source == Source::Default
+            && file.is_none()
+    }
+
+    fn valid(&self) -> bool {
+        true
+    }
+
+    fn starter() -> Self {
+        Self::default()
+    }
+}
+
+fn check_mixed(keys: &'static [&'static [&'static str]; 2], cases: &[(Value, [bool; 2])]) {
+    let dir = tempfile::tempdir().unwrap();
+    let loader = Loader::<Mixed>::new(dir.path());
+    let build = release();
+    let app = || {
+        sample(
+            Info::new(&build).config(Loader::<Mixed>::new(dir.path()), keys, |trusted| {
+                if *trusted { "trusted" } else { "untrusted" }
+            }),
+        )
+    };
+    let check = |file: Option<&str>, supplied: &[bool]| {
+        let mut args = vec!["sample", "info", "-vv"];
+        if let Some(name) = file {
+            loader.validate(Some(Path::new(name))).unwrap();
+            args.extend(["--config", name]);
+        }
+        let (human, err) = capture(app(), &args, 0);
+        assert!(err.is_empty());
+        let mut expected = Vec::new();
+        for (path, &present) in keys.iter().zip(supplied) {
+            let key = path.join(".");
+            let source = if present { "flag" } else { "default" };
+            let trust = if present || path.len() == 1 {
+                "untrusted"
+            } else {
+                "trusted"
+            };
+            assert!(human.contains(&format!("{key}: {source} ({trust})\n")));
+            expected.push(json!({"key":key, "source":source, "trust":trust}));
+        }
+        args.push("--json");
+        let (out, err) = capture(app(), &args, 0);
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert!(err.is_empty());
+        assert_eq!(doc["data"]["config"]["keys"], json!(expected));
+    };
+    check(None, &[false, false]);
+    loader.init(None).unwrap();
+    check(Some("sample.toml"), &[false, false]);
+    for (input, present) in cases {
+        fs::write(dir.path().join("PRIVATE.json"), input.to_string()).unwrap();
+        check(Some("PRIVATE.json"), present);
+    }
+}
+
+#[test]
+fn flattened_fields_beside_a_catch_all_keep_their_own_origins() {
+    check_mixed(
+        &[&["nested", "zone"], &["nested", "worker", "zone"]],
+        &[
+            (json!({"nested":null}), [false, false]),
+            (
+                json!({"nested":{"":"PRIVATE","zone\u{0}":"PRIVATE","worker":{}}}),
+                [false, false],
+            ),
+            (
+                json!({"nested":{"zone":"","PRIVATE":"PRIVATE"}}),
+                [true, false],
+            ),
+            (
+                json!({"nested":{"worker":{"zone":"","PRIVATE":"PRIVATE"}}}),
+                [false, true],
+            ),
+            (
+                json!({"nested":{"zone":"PRIVATE","worker":{"zone":"PRIVATE"}}}),
+                [true, true],
+            ),
+        ],
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let keys: &[&[&str]] = &[
+        &["nested", "unknown"],
+        &["cluster", "unknown"],
+        &["server", "unknown"],
+        &["pools", "unknown", "threads"],
+    ];
+    let loaded = Loader::<Mixed>::new(dir.path())
+        .load_with_parents(None, keys)
+        .unwrap();
+    for key in keys {
+        assert!(loaded.origin(key).is_none(), "{key:?}");
+    }
+}
+
+#[test]
+fn flattened_ancestor_keeps_parent_and_child_origins_separate() {
+    check_mixed(
+        &[&["server"], &["server", "threads"]],
+        &[
+            (json!({"server":null}), [true, false]),
+            (json!({"server":{}}), [true, false]),
+            (
+                json!({"server":{"PRIVATE_PROFILE":"PRIVATE"}}),
+                [true, false],
+            ),
+            (json!({"server":{"threads":0}}), [true, true]),
+        ],
+    );
+}
+
+#[test]
+fn flattened_ancestor_and_catch_all_can_be_combined() {
+    check_mixed(
+        &[&["cluster"], &["cluster", "zone"]],
+        &[
+            (json!({"cluster":{"PRIVATE":"PRIVATE"}}), [true, false]),
+            (json!({"cluster":{"zone":""}}), [true, true]),
+        ],
+    );
+}
+
 #[test]
 fn ignored_names_and_flattened_maps_do_not_declare_fields() {
     let dir = tempfile::tempdir().unwrap();

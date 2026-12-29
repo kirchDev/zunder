@@ -387,7 +387,7 @@ impl<'de> Deserializer<'de> for Input {
 enum Field {
     Unknown,
     Named,
-    Buffered,
+    Buffered(usize),
 }
 
 fn declared<C: Config>(path: &[&str], raw: &Value) -> bool {
@@ -399,12 +399,15 @@ fn declared<C: Config>(path: &[&str], raw: &Value) -> bool {
     match field {
         Field::Named => true,
         Field::Unknown => false,
-        Field::Buffered => buffered_field::<C>(path, raw).unwrap_or(false),
+        // Flatten can buffer a whole subtree. Prove each remaining segment
+        // separately so a typed map value cannot declare its dynamic key.
+        Field::Buffered(remaining) => (path.len() - remaining..=path.len())
+            .all(|len| buffered_field::<C>(&path[..len], raw).unwrap_or(false)),
     }
 }
 
-// Serde buffers both unknown keys and flattened fields. Only a typed consumer
-// can reject the marker. A catch-all map would reject it under other names too.
+// Serde buffers both ignored names and flattened fields. Compare a typed
+// rejection at the requested name with the same marker under another name.
 fn buffered_field<C: Config>(path: &[&str], raw: &Value) -> Option<bool> {
     use serde_value::{DeserializerError, Unexpected};
 
@@ -412,7 +415,7 @@ fn buffered_field<C: Config>(path: &[&str], raw: &Value) -> Option<bool> {
     // Neither marker occurs in a file. A newtype field can unwrap the outer
     // marker before its inner type sees the character.
     let marker = Value::Newtype(Box::new(Value::Char(char::default())));
-    let rejects_marker = |key: &str| {
+    let rejects_marker = |key: &str, guard_map: bool| {
         let mut input = raw.clone();
         let mut section = &mut input;
         for parent in parents {
@@ -429,16 +432,29 @@ fn buffered_field<C: Config>(path: &[&str], raw: &Value) -> Option<bool> {
         let Value::Map(fields) = section else {
             return None;
         };
+        // Only the probe bypasses Input's named-field check. This index
+        // sorts before string keys and survives Serde buffering. A flattened
+        // struct skips it, but a string map must reject it before any value.
+        if guard_map && fields.insert(Value::U64(u64::MAX), Value::Unit).is_some() {
+            return None;
+        }
         fields.insert(Value::String(key.to_owned()), marker.clone());
         Some(matches!(
-            C::deserialize(Input(input)),
+            C::deserialize(input),
             Err(DeserializerError::InvalidType(
                 Unexpected::NewtypeStruct | Unexpected::Char(_),
                 _
             ))
         ))
     };
-    Some(rejects_marker(name)? && !rejects_marker(&format!("{name}\0"))?)
+    let control = format!("{name}\0");
+    if !rejects_marker(name, false)? {
+        return Some(false);
+    }
+    Some(
+        !rejects_marker(&control, false)?
+            || (rejects_marker(name, true)? && !rejects_marker(&control, true)?),
+    )
 }
 
 fn has_field(mut value: &Value, path: &[&str]) -> bool {
@@ -564,8 +580,8 @@ impl<'de> Deserializer<'de> for FieldPath<'_> {
     }
 
     fn deserialize_any<V: Visitor<'de>>(self, _: V) -> Result<V::Value, Self::Error> {
-        if self.path.is_empty() && matches!(self.field, Field::Unknown) {
-            *self.field = Field::Buffered;
+        if matches!(self.field, Field::Unknown) {
+            *self.field = Field::Buffered(self.path.len());
         }
         Err(serde::de::Error::custom("end of field path"))
     }
