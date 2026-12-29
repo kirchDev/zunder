@@ -276,7 +276,9 @@ fn busy_for_every_competitor() {
         assert!(run(&path, &[command], 2).contains("busy"));
     }
     assert_eq!(before, snapshot(&path));
-    drop(lock);
+    // A concurrent fork can retain a copy until it execs.
+    let _inherited = lock.try_clone().unwrap();
+    lock.unlock().unwrap();
     run(&path, &["status"], 0);
     run(&path, &["new"], 2);
     assert_eq!(before, snapshot(&path));
