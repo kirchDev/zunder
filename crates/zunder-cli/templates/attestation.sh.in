@@ -1,0 +1,10 @@
+if [ "$profile" = attestation ]; then
+  commit=$(gh api "repos/$repo/commits/$tag" --jq .sha)
+  case $commit in *[!0-9a-f]*) die 'invalid commit' ;; esac
+  [ "${#commit}" = 40 ] || die 'invalid commit'
+  count=$(gh attestation verify "$asset" --repo "$repo" \
+    --signer-workflow "$repo/.github/workflows/release.yml" \
+    --source-digest "$commit" --deny-self-hosted-runners --format json \
+    --jq "[.[].verificationResult.statement.subject[] | select(.name == \"$asset\" and .digest.sha256 == \"$hash\")] | length")
+  [ "$count" -ge 1 ] || die "wrong attestation for $asset"
+fi

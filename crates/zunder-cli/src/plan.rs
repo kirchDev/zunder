@@ -154,6 +154,20 @@ pub struct Plan {
 
 impl Plan {
     pub fn read(root: &Path) -> io::Result<Self> {
+        Self::inspect(root).map(|(plan, _)| plan)
+    }
+
+    pub fn release(root: &Path) -> io::Result<Product> {
+        let (plan, product) = Self::inspect(root)?;
+        if let Some(path) = plan.conflicts.first().or(plan.changes.first()) {
+            return Err(Error::other(format!(
+                "{path} is out of sync; run zunder sync"
+            )));
+        }
+        Ok(product)
+    }
+
+    fn inspect(root: &Path) -> io::Result<(Self, Product)> {
         let mut conflicts = vec![];
         let old = match read(root, STATE) {
             Err(e) if e.kind() == ErrorKind::InvalidData => {
@@ -272,7 +286,7 @@ impl Plan {
             plan.changes.push(STATE.into());
         }
         plan.record(STATE, old, Some(bytes));
-        Ok(plan)
+        Ok((plan, product))
     }
 
     fn minimum(
