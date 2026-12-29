@@ -30,6 +30,7 @@ pub struct Variable {
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Status {
     Fixed(u8),
+    ShellExpansion,
     Forwarded,
 }
 
@@ -200,6 +201,7 @@ impl Registry {
         for exit in &self.exits {
             let code = match exit.status {
                 Status::Fixed(code) => code.to_string(),
+                Status::ShellExpansion => "shell-dependent".into(),
                 Status::Forwarded => "pass-through".into(),
             };
             writeln!(

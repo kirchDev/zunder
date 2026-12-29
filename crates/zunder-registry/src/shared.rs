@@ -92,9 +92,10 @@ impl Registry {
                 STANDARD[2],
                 install(Status::Fixed(0), "installed"),
                 install(Status::Fixed(1), "validation failed"),
+                install(Status::Fixed(2), "invalid version or unsupported platform"),
                 install(
-                    Status::Fixed(2),
-                    "missing or invalid version, unsupported platform or missing or empty HOME",
+                    Status::ShellExpansion,
+                    "missing or empty version or HOME (Dash 2, Bash as sh 1)",
                 ),
                 install(Status::Forwarded, "command failure"),
             ],

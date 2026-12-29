@@ -52,6 +52,11 @@ that evidence with execution checks such as the policy checker's search path.
 The shell probe checks expansions after template substitution, tracking
 simple assignments, case arms and loop variables. Extend it when introducing
 new shell syntax. Run each installer failure path with local command doubles.
+For a missing or empty version or home directory, compare the status with
+a failed parameter expansion in the same shell. Dash returns 2 and Bash
+invoked as sh returns 1. The installer explicitly exits 2 for an invalid
+version or unsupported platform. The tests run the system shell and also
+exercise Dash and Bash as sh when installed under `/bin`.
 Missing artifacts leave parity unverified. Keep build inputs and third-party
 library internals outside this inventory.
 

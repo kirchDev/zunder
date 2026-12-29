@@ -183,8 +183,17 @@ fn scaffold_checks_the_pair_as_shipped() {
     let registry = Registry::generated("oak", "TREE").unwrap();
     let (env, exits) = registry.references();
     assert!(!env.contains("HOME") && !env.contains("TREE_LOG"));
-    assert!(exits.contains("| Installer | standard | install | pass-through | command failure |"));
-    assert!(exits.contains("| Installer | standard | install | 2 | missing or invalid version, unsupported platform or missing or empty HOME |"));
+    for row in [
+        "1 | validation failed",
+        "2 | invalid version or unsupported platform",
+        "shell-dependent | missing or empty version or HOME (Dash 2, Bash as sh 1)",
+        "pass-through | command failure",
+    ] {
+        assert!(
+            exits.contains(&format!("| Installer | standard | install | {row} |")),
+            "{exits}"
+        );
+    }
     assert!(registry.reads(Reader::Installer, "HOME"));
     let mut cli = Evidence::default();
     cli.exit("standard", "all", "success", 0);
@@ -195,6 +204,32 @@ fn scaffold_checks_the_pair_as_shipped() {
             .unwrap_err()
             .contains("Installer")
     );
+}
+
+#[test]
+fn expansion_status_must_match_the_observed_shell_even_after_a_valid_probe() {
+    let registry = Registry::resolve(
+        "oak",
+        "TREE",
+        &[],
+        &[Exit {
+            reader: Reader::Installer,
+            command: "install",
+            mode: "standard",
+            meaning: "missing input",
+            status: Status::ShellExpansion,
+        }],
+        &[],
+    )
+    .unwrap();
+    for (control, drift) in [(1, 2), (2, 1), (2, 9), (0, 0)] {
+        let mut shell = Evidence::default();
+        shell.shell_expansion("standard", "install", "missing input", 1, 1);
+        registry.check(None, Some(&shell)).unwrap();
+        shell.shell_expansion("standard", "install", "missing input", drift, control);
+        let error = registry.check(None, Some(&shell)).unwrap_err();
+        assert!(error.contains("Installer") && error.contains(&drift.to_string()));
+    }
 }
 
 #[test]

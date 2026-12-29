@@ -20,6 +20,23 @@ impl Evidence {
             .insert((mode, command, meaning, Status::Fixed(actual)));
     }
 
+    /// Compare with a failing parameter expansion in the same shell and mode.
+    pub fn shell_expansion(
+        &mut self,
+        mode: &'static str,
+        command: &'static str,
+        meaning: &'static str,
+        actual: u8,
+        control: u8,
+    ) {
+        if actual != 0 && actual == control {
+            self.exits
+                .insert((mode, command, meaning, Status::ShellExpansion));
+        } else {
+            self.exit(mode, command, meaning, actual);
+        }
+    }
+
     pub fn forwarded(
         &mut self,
         mode: &'static str,

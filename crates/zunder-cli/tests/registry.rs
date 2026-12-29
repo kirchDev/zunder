@@ -1,5 +1,10 @@
 #![cfg(unix)]
-use std::{fs, os::unix::fs::PermissionsExt, path::Path, process::Command};
+use std::{
+    fs,
+    os::unix::{fs::PermissionsExt, process::CommandExt},
+    path::Path,
+    process::Command,
+};
 use tempfile::tempdir;
 use zunder_registry::{Evidence, Registry};
 
@@ -131,15 +136,18 @@ fn shell_reads(script: &str) -> Evidence {
     evidence
 }
 
-fn installer(dir: &Path, script: &Path) -> Evidence {
+fn installer(script: &Path, shell: &str, expected: Option<u8>) -> Evidence {
+    let tmp = tempdir().unwrap();
+    let dir = tmp.path();
     let mut evidence = shell_reads(&fs::read_to_string(script).unwrap());
     // Local command doubles leave a marker in place of a downloaded executable.
     let bin = dir.join("bin");
     fs::create_dir(&bin).unwrap();
     let home = dir.join("false");
-    let run = |args: &[&str], destination: Option<&Path>| {
-        let mut sh = Command::new("/bin/sh");
-        sh.arg(script)
+    let invoke = |file: &Path, args: &[&str], destination: Option<&Path>| {
+        let mut sh = Command::new(shell);
+        sh.arg0("sh")
+            .arg(file)
             .args(args)
             .current_dir(dir)
             .env_clear()
@@ -149,30 +157,49 @@ fn installer(dir: &Path, script: &Path) -> Evidence {
         }
         sh.output().unwrap()
     };
-    let mut invalid = |args: &[&str], destination: Option<&Path>, message: &str| {
-        let output = run(args, destination);
+    let control = dir.join("expansion.sh");
+    fs::write(&control, "set -eu\nvalue=${1:?missing}\n").unwrap();
+    let expansion = status(&invoke(&control, &[], None));
+    assert_ne!(expansion, 0);
+    if let Some(code) = expected {
+        assert_eq!(expansion, code, "{shell} as sh");
+    }
+    let run = |args: &[&str], destination: Option<&Path>| invoke(script, args, destination);
+    let mut invalid = |version: &str, message: &str| {
+        let output = run(&[version], Some(&home));
         assert!(String::from_utf8_lossy(&output.stderr).contains(message));
         evidence.exit(
             "standard",
             "install",
-            "missing or invalid version, unsupported platform or missing or empty HOME",
+            "invalid version or unsupported platform",
             status(&output),
         );
     };
     shim(&bin, "curl", "exit 99");
     shim(&bin, "uname", "echo unsupported");
-    invalid(&["1.0"], Some(&home), "Unsupported platform");
+    invalid("1.0", "Unsupported platform");
     shim(
         &bin,
         "uname",
         r#"case $1 in -s) echo Linux;; -m) echo x86_64;; esac"#,
     );
-    invalid(&[], Some(&home), "supply an exact release version");
-    invalid(&[""], Some(&home), "supply an exact release version");
-    invalid(&["bad"], Some(&home), "");
-    invalid(&["1/2"], Some(&home), "");
-    invalid(&["1.0"], None, "HOME");
-    invalid(&["1.0"], Some(Path::new("")), "HOME");
+    invalid("bad", "");
+    invalid("1/2", "");
+    let mut missing = |args: &[&str], destination: Option<&Path>, message: &str| {
+        let output = run(args, destination);
+        assert!(String::from_utf8_lossy(&output.stderr).contains(message));
+        evidence.shell_expansion(
+            "standard",
+            "install",
+            "missing or empty version or HOME (Dash 2, Bash as sh 1)",
+            status(&output),
+            expansion,
+        );
+    };
+    missing(&[], Some(&home), "supply an exact release version");
+    missing(&[""], Some(&home), "supply an exact release version");
+    missing(&["1.0"], None, "HOME");
+    missing(&["1.0"], Some(Path::new("")), "HOME");
     let install = || status(&run(&["1.0"], Some(&home)));
     for code in [17, 23] {
         shim(&bin, "curl", &format!("exit {code}"));
@@ -298,8 +325,19 @@ fn generated_pair() {
     binary.exit("standard", "all", "success", status(&success));
     binary.exit("standard", "all", "error", status(&run(&["inspect"])));
     let script = path.join("install.sh");
-    let shell = installer(dir, &script);
-    registry.check(Some(&binary), Some(&shell)).unwrap();
+    for (shell, expected) in [
+        ("/bin/sh", None),
+        ("/bin/dash", Some(2)),
+        ("/bin/bash", Some(1)),
+    ] {
+        if expected.is_some() && !Path::new(shell).try_exists().unwrap() {
+            continue;
+        }
+        let evidence = installer(&script, shell, expected);
+        registry
+            .check(Some(&binary), Some(&evidence))
+            .unwrap_or_else(|error| panic!("{shell} as sh: {error}"));
+    }
 
     let mut changed = fs::read_to_string(script).unwrap();
     changed.push_str(
