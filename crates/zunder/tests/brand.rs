@@ -8,7 +8,7 @@ enum Tool {
         path: String,
     },
     List {
-        #[arg(long)]
+        #[arg(short, long)]
         limit: Option<usize>,
     },
 }
@@ -73,6 +73,10 @@ enum Commands {
     Direct(Tool),
     #[command(subcommand)]
     More(Tool),
+    Last {
+        #[arg(last = true)]
+        path: String,
+    },
     Pass {
         #[arg(long, allow_hyphen_values = true)]
         value: String,
@@ -241,9 +245,15 @@ fn unmatched_values_after_a_typo_do_not_hide_output_options() {
 fn option_like_data_after_unknown_flags_does_not_change_color() {
     for tail in [
         &["read", "--bad", "--", "--json"][..],
+        &["last", "stray", "--", "--json"],
         &["pass", "--bad", "--value", "--color=never"],
         &["pass", "--bad", "10", "--value", "--color=never"],
         &["list", "--limt", "10", "--", "--json"],
+        &["list", "-x", "10", "--", "--json"],
+        &["list", "10", "-ql", "5", "--", "--json"],
+        &["pass", "-x", "10", "--value", "--json"],
+        &["pass", "10", "--value", "--color=never"],
+        &["-x", "plugin", "--json"],
         &["--bad", "plugin", "--json"],
     ] {
         let args = [&["gis", "--color=always"][..], tail].concat();
@@ -259,7 +269,26 @@ fn option_like_data_after_unknown_flags_does_not_change_color() {
 
 #[test]
 fn later_options_do_not_replace_the_original_parse_error() {
-    let args = ["gis", "more", "--bad", "read", "--color=invalid"];
-    let (_, _, err) = capture(Some(GIS), &args);
-    assert!(err.contains("--bad"), "{err:?}");
+    for (unexpected, diagnostic) in [
+        ("--bad", "--bad"),
+        ("-x", "-x"),
+        ("-qx", "-x"),
+        ("10", "10"),
+    ] {
+        let args = ["gis", "more", unexpected, "read", "--color=invalid"];
+        let (status, out, err) = capture(Some(GIS), &args);
+        assert_eq!(status, ExitCode::from(2));
+        assert!(out.is_empty());
+        assert!(err.contains(diagnostic), "{args:?} {err:?}");
+    }
+}
+
+#[test]
+fn a_last_positional_only_owns_values_after_the_separator() {
+    let args = ["gis", "last", "stray", "--color=always"];
+    let (status, out, err) = capture(Some(GIS), &args);
+    assert_eq!(status, ExitCode::from(2));
+    assert!(out.is_empty());
+    assert!(err.contains("stray"), "{err:?}");
+    assert!(err.starts_with(&GIS.style(Role::Error, "error:", truecolor())));
 }

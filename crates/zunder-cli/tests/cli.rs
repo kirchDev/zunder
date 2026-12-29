@@ -738,7 +738,17 @@ fn compiled_consumer_needs_no_brand_file_and_keeps_each_color_depth_independent(
         r#"mod brand;
 use zunder::{App, Outcome, Role, Stream};
 #[derive(clap::Subcommand)]
-enum Tool { Show }
+enum Tool {
+    #[command(flatten)]
+    Direct(Commands),
+    #[command(subcommand)]
+    More(Commands),
+}
+#[derive(clap::Subcommand)]
+enum Commands {
+    Show { path: String },
+    List { #[arg(short, long)] limit: Option<usize> },
+}
 fn main() -> std::process::ExitCode {
     App::new("gis", "0.13.0", |_: Tool, globals| {
         let mark = globals.style(Stream::Stdout, Role::Accent, "gis");
@@ -773,14 +783,15 @@ fn main() -> std::process::ExitCode {
         assert!(output.status.success() && output.stderr.is_empty());
         String::from_utf8(output.stdout).unwrap()
     };
-    let render = |depth| invoke(depth, &["show", "--color=always"]);
+    let render = |depth| invoke(depth, &["show", "path", "--color=always"]);
     let mut source = palette();
     build(&source);
+    check_usage_errors(&tmp.path().join("target/debug/gis"));
     let rgb = render("truecolor");
     let indexed = render("");
     assert_eq!(rgb, "\x1b[38;2;56;189;248mgis\x1b[0m ok\n");
     assert_eq!(indexed, "\x1b[38;5;75mgis\x1b[0m ok\n");
-    assert_eq!(invoke("truecolor", &["show"]), "gis ok\n");
+    assert_eq!(invoke("truecolor", &["show", "path"]), "gis ok\n");
     assert_eq!(invoke("truecolor", &["--color=always", "-v"]), "0.13.0\n");
     source["terminal"]["accent"]["ansi256"] = json!(209);
     build(&source);
@@ -791,4 +802,39 @@ fn main() -> std::process::ExitCode {
     build(&source);
     assert_eq!(render(""), changed);
     assert_eq!(render("truecolor"), "\x1b[38;2;255;135;95mgis\x1b[0m ok\n");
+}
+
+fn check_usage_errors(bin: &Path) {
+    let mut failures = Vec::new();
+    for command in [
+        &["list"][..],
+        &["more", "list"],
+        &["show", "path"],
+        &["more", "show", "path"],
+    ] {
+        for unexpected in [&["-x", "10"][..], &["10"]] {
+            for (selector, colored) in [
+                (&["--color=never"][..], false),
+                (&["--json"], false),
+                (&["--format", "json"], false),
+                (&["--color", "always"], true),
+            ] {
+                let args = [command, unexpected, selector].concat();
+                let output = Command::new(bin)
+                    .env_clear()
+                    .env(if colored { "NO_COLOR" } else { "FORCE_COLOR" }, "1")
+                    .args(&args)
+                    .output()
+                    .unwrap();
+                assert_eq!(output.status.code(), Some(2), "{args:?}");
+                assert!(output.stdout.is_empty(), "{args:?}");
+                let err = String::from_utf8(output.stderr).unwrap();
+                assert!(err.contains(unexpected[0]), "{args:?} {err:?}");
+                if err.contains('\x1b') != colored {
+                    failures.push(args);
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "wrong diagnostic color: {failures:?}");
 }

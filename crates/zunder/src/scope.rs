@@ -171,31 +171,38 @@ impl<'a> Level<'a> {
         at_end.then_some(last)
     }
 
-    fn take_positional(
-        &mut self,
-        value: &OsStr,
-        next: Option<ParsedArg<'_>>,
-        diagnostic_only: bool,
-    ) -> bool {
+    fn take_positional(&mut self, value: &OsStr, next: Option<ParsedArg<'_>>) -> Positional {
         let Some(mut arg) = self.positional() else {
-            // After a typo, keep looking for output options past stray values.
-            // An external command still owns its entire tail.
-            return diagnostic_only && !self.command.is_allow_external_subcommands_set();
+            return if self.command.is_allow_external_subcommands_set() {
+                Positional::Tail
+            } else {
+                Positional::Unexpected
+            };
         };
         if let Some(last) = self.final_positional(arg, next) {
             self.position += 1;
             arg = last;
         }
-        if arg.is_trailing_var_arg_set() || arg.is_last_set() {
-            return false;
+        // A last positional can only start after --, where scanning already stops.
+        if arg.is_last_set() {
+            return Positional::Unexpected;
+        }
+        if arg.is_trailing_var_arg_set() {
+            return Positional::Tail;
         }
         if multiple(arg) && !terminates(arg, value) {
             self.pending_positional = Some(arg);
         } else {
             self.position += 1;
         }
-        true
+        Positional::Consumed
     }
+}
+
+enum Positional {
+    Consumed,
+    Tail,
+    Unexpected,
 }
 
 enum Word<'a, 'v> {
@@ -260,7 +267,7 @@ pub(crate) fn options(
         let (arg, attached) = match level.word(&token, pending) {
             Word::Unknown => {
                 // Later flags still control rendering. Copying them into an ancestor
-                // could make clap report a different error before reaching this flag.
+                // could make clap report a different error first.
                 diagnostic_only.get_or_insert_with(Vec::new);
                 level.args.push(value.to_owned());
                 continue;
@@ -270,11 +277,13 @@ pub(crate) fn options(
                 break;
             }
             Word::Value => {
-                let more =
-                    level.take_positional(value, raw.peek(&cursor), diagnostic_only.is_some());
                 level.args.push(value.to_owned());
-                if !more {
-                    break;
+                match level.take_positional(value, raw.peek(&cursor)) {
+                    Positional::Consumed => {}
+                    Positional::Tail => break,
+                    Positional::Unexpected => {
+                        diagnostic_only.get_or_insert_with(Vec::new);
+                    }
                 }
                 continue;
             }
@@ -316,6 +325,9 @@ pub(crate) fn options(
                         level.args.push(part);
                         if let Boundary::Value(arg) = boundary {
                             break (arg, !shorts.is_empty());
+                        }
+                        if matches!(boundary, Boundary::Unknown) {
+                            diagnostic_only.get_or_insert_with(Vec::new);
                         }
                         continue 'args;
                     };
@@ -463,6 +475,7 @@ fn is_framework(root: &Command, arg: &Arg) -> bool {
 enum Boundary<'a> {
     Command(&'a Command),
     Value(&'a Arg),
+    Unknown,
     End,
 }
 
@@ -476,7 +489,9 @@ fn cluster<'a>(
 ) -> (OsString, Boundary<'a>) {
     let mut prefix = String::from("-");
     while let Some(short) = shorts.next_flag() {
-        let Ok(short) = short else { break };
+        let Ok(short) = short else {
+            return (prefix.into(), Boundary::Unknown);
+        };
         prefix.push(short);
         if let Some(child) = command.get_subcommands().find(|child| {
             child.get_short_flag() == Some(short)
@@ -487,7 +502,7 @@ fn cluster<'a>(
             return (prefix.into(), Boundary::Command(child));
         }
         let Some(arg) = short_arg(command, short) else {
-            break;
+            return (prefix.into(), Boundary::Unknown);
         };
         if arg.is_require_equals_set()
             && arg.get_num_args().unwrap().min_values() == 0
