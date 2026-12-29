@@ -156,6 +156,43 @@ fn optional_section_uses_the_declared_childs_trust_even_when_absent() {
 }
 
 #[test]
+fn explicit_null_keeps_the_file_source_only_for_the_parent() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = release();
+    let app = || {
+        sample(Info::new(&build).config(
+            Loader::<Settings>::new(dir.path()),
+            &[&["server"], &["server", "threads"]],
+            |trusted| if *trusted { "trusted" } else { "untrusted" },
+        ))
+    };
+    let defaults = serde_json::to_string(&Settings::default()).unwrap();
+    for (name, text) in [
+        ("PRIVATE.json", defaults.as_str()),
+        ("PRIVATE.yaml", "server: null"),
+        ("PRIVATE.yaml", "server:"),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, text).unwrap();
+        let args = ["sample", "info", "--config", name, "-vv"];
+        let (human, err) = capture(app(), &args, 0);
+        assert!(err.is_empty());
+        assert!(human.contains("server: flag (untrusted)\nserver.threads: default (trusted)\n"));
+        let (out, err) = capture(app(), &[&args[..], &["--json"]].concat(), 0);
+        assert!(err.is_empty());
+        let doc: Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(
+            doc["data"]["config"],
+            json!({"keys":[
+                {"key":"server","source":"flag","trust":"untrusted"},
+                {"key":"server.threads","source":"default","trust":"trusted"}
+            ],"omitted":true})
+        );
+        assert_eq!(fs::read_to_string(path).unwrap(), text);
+    }
+}
+
+#[test]
 fn unknown_schema_paths_still_fail() {
     let dir = tempfile::tempdir().unwrap();
     let build = release();

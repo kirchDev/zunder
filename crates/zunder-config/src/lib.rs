@@ -79,9 +79,9 @@ impl<C: Config> Loaded<C> {
             Value::Option(Some(inner)) | Value::Newtype(inner) => {
                 return self.record(inner, raw, path, source, file, parents);
             }
-            Value::Option(None) if raw.is_none() => {
-                // An absent section has no serialized children. Only the tool's
-                // declared paths identify the defaults to assess beneath it.
+            Value::Option(None) if matches!(raw, None | Some(Value::Unit)) => {
+                // JSON and YAML nulls supply the parent but no children.
+                // Keep the raw input for the parent's own origin below.
                 for key in parents {
                     if key.len() > path.len() && path.as_slice() == &key[..path.len()] {
                         let child = key.iter().map(|s| s.to_string()).collect();
@@ -211,7 +211,7 @@ impl<C: Config> Loader<C> {
 
     /// Also assess the selected containers themselves. A map's source and trust
     /// cannot be inferred from its children, which can include defaults.
-    /// Declared paths beneath an omitted option receive their own default trust.
+    /// Declared paths beneath an omitted or null option get their own default trust.
     pub fn load_with_parents(
         &self,
         flag: Option<&Path>,
