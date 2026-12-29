@@ -191,22 +191,37 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
 
     let candidates = match engine::complete(
         &mut level.clone(),
-        words.split_off(start),
+        words[start..].to_vec(),
         index - start,
         env::current_dir().ok().as_deref(),
     ) {
         Ok(values) => values,
         Err(error) => return Some(Outcome::Error(format!("completion: {error}\n"))),
     };
-    // clap_complete groups all spellings by id and returns only the first.
+    // clap_complete groups spellings by ID. An optional value can also
+    // produce command candidates even when clap consumes the next word.
+    let commands = !escaped && (pending.is_none() || level.is_subcommand_precedence_over_arg_set());
+    // A positional and a command may offer the same word. Leave it to
+    // the command candidate only if clap would actually select that child.
+    let selects_child = |value: &str| {
+        if !commands || level.find_subcommand(value).is_none() {
+            return false;
+        }
+        let mut path = words[start..index].to_vec();
+        path.push(value.into());
+        crate::argument_structure(level, &path).is_some_and(|m| m.subcommand_name().is_some())
+    };
     let mut words = Vec::new();
     for candidate in candidates.iter().filter(|c| !c.is_hide_set()) {
-        let word = candidate.get_value().to_string_lossy();
-        if escaped && candidate.get_id().is_some_and(|id| id.starts_with("arg::")) {
+        let id = candidate.get_id().map(String::as_str).unwrap_or_default();
+        if escaped && id.starts_with("arg::") {
             continue;
         }
-        if let Some(child) = level.find_subcommand(word.as_ref()) {
-            if !escaped {
+        if let Some(name) = id.strip_prefix("command::") {
+            if commands
+                && let Some(child) = level.find_subcommand(name)
+                && !child.is_hide_set()
+            {
                 words.extend(
                     child
                         .get_name_and_visible_aliases()
@@ -215,7 +230,7 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
                         .map(str::to_owned),
                 );
             }
-        } else if let Some(id) = candidate.get_id().and_then(|id| id.strip_prefix("arg::"))
+        } else if let Some(id) = id.strip_prefix("arg::")
             && let Some(arg) = level.get_arguments().find(|arg| arg.get_id() == id)
             && (prefix == "-" || prefix.is_empty() || prefix.starts_with("--"))
         {
@@ -230,8 +245,8 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
                 .flatten()
                 .map(|name| format!("-{name}"));
             words.extend(longs.chain(shorts).filter(|s| s.starts_with(&prefix)));
-        } else {
-            words.push(word.into_owned());
+        } else if !candidate.get_value().to_str().is_some_and(selects_child) {
+            words.push(candidate.get_value().to_string_lossy().into_owned());
         }
     }
     if !escaped && pending.is_none_or(|(arg, n)| n >= arg.get_num_args().unwrap().min_values()) {

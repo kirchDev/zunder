@@ -36,6 +36,18 @@ enum Tool {
         #[command(subcommand)]
         command: Option<Item>,
     },
+    Choose {
+        #[arg(short, long, value_parser = ["show", "print"])]
+        action: Option<String>,
+        #[arg(long, value_parser = ["read", "write"])]
+        operation: Option<String>,
+        #[arg(long, value_parser = ["display", "internal-read"])]
+        spelling: Option<String>,
+        #[arg(value_parser = ["show", "read", "print"])]
+        values: Vec<String>,
+        #[command(subcommand)]
+        command: Option<Child>,
+    },
     Info,
     #[command(hide = true)]
     Private,
@@ -67,6 +79,8 @@ enum Child {
         #[arg(long)]
         child: bool,
     },
+    #[command(hide = true, visible_alias = "internal-read")]
+    Read,
 }
 
 fn app() -> App<'static, Tool> {
@@ -111,6 +125,36 @@ fn shell_registration_and_dynamic_candidates() {
         process::{Command, ExitCode},
     };
     if env::var_os("DEMO_COMPLETE").is_some() {
+        for (path, expected) in [
+            (vec!["--action", ""], vec!["print", "show"]),
+            (vec!["--operation", ""], vec!["read", "write"]),
+            (vec!["--spelling", ""], vec!["display", "internal-read"]),
+            (vec!["--operation=r"], vec!["--operation=read"]),
+            (vec!["--spelling=d"], vec!["--spelling=display"]),
+            (vec!["--action=s"], vec!["--action=show"]),
+            (vec!["-as"], vec!["-ashow"]),
+            (vec!["--", "s"], vec!["show"]),
+            (vec!["--", "r"], vec!["read"]),
+            (vec!["print", "s"], vec!["show"]),
+            (vec!["print", "r"], vec!["read"]),
+            (vec!["r"], vec![]),
+            (vec!["s"], vec!["show"]),
+            (vec!["dis"], vec!["display"]),
+            (vec!["display", "--ch"], vec!["--child"]),
+        ] {
+            let args = ["demo", "--", "demo", "choose"]
+                .into_iter()
+                .chain(path.iter().copied());
+            let mut out = vec![];
+            assert_eq!(
+                app().completion().run_from(args, &mut out, Vec::new()),
+                ExitCode::SUCCESS
+            );
+            let text = String::from_utf8(out).unwrap();
+            let mut candidates: Vec<_> = text.lines().collect();
+            candidates.sort_unstable();
+            assert_eq!(candidates, expected, "{path:?}");
+        }
         for (path, prefix, wanted, hidden) in [
             (vec![], "", "item", "private"),
             (vec![], "priv", "", "private"),
@@ -120,6 +164,8 @@ fn shell_registration_and_dynamic_candidates() {
             (vec!["item"], "--st", "--start", "--run"),
             (vec!["item", "--"], "-", "", "--run"),
             (vec![], "-", "", "--start"),
+            (vec!["item", "--style"], "sh", "", "show"),
+            (vec!["item", "--style", "auto"], "sh", "show", "write"),
             (vec!["item", "--style"], "--", "--top", "--sort"),
             (vec!["item", "--style", "show"], "--", "--top", "--sort"),
             (
