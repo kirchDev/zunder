@@ -28,7 +28,7 @@ fn developer_cli_passes_only_the_search_path_to_policy() {
             .unwrap()
             .success()
     );
-    let search = format!("{}:/usr/bin:/bin", dir.display());
+    let search = format!("{}:{}", dir.display(), std::env::var("PATH").unwrap());
     let run = |cmd: &str| {
         Command::new(target.join("debug/zunder"))
             .env_clear()
