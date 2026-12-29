@@ -1680,7 +1680,9 @@ dependencies = [
  "tar",
  "tempfile",
  "zunder",
+ "zunder-diagnostic",
  "zunder-mcp",
+ "zunder-output",
  "zunder-term",
  "zunder-update",
 ]

@@ -22,6 +22,8 @@ rustix = { version = "1", features = ["process", "fs"] }
 
 [dev-dependencies]
 zunder = { version = "0.0.0", path = "../zunder", features = ["https-hooks"] }
+zunder-diagnostic = { version = "0.0.0", path = "../zunder-diagnostic" }
+zunder-output = { version = "0.0.0", path = "../zunder-output" }
 zunder-term = { version = "0.0.0", path = "../zunder-term" }
 zunder-mcp = { version = "0.0.0", path = "../zunder-mcp" }
 
@@ -35,4 +37,8 @@ harness = false
 
 [[test]]
 name = "scheduled"
+harness = false
+
+[[test]]
+name = "redaction"
 harness = false
