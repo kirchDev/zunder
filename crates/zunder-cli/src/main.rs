@@ -7,6 +7,7 @@ type Output = CheckedWriter<io::StdoutLock<'static>>;
 
 mod brand;
 mod destination;
+mod pack;
 mod plan;
 mod product;
 mod scaffold;
@@ -21,6 +22,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Operation {
+    /// Stage a signed release for local distribution.
+    Pack(pack::Pack),
     /// Create a new tool in an absent destination.
     New {
         path: PathBuf,
@@ -48,6 +51,10 @@ fn execute(op: Operation) -> io::Result<bool> {
 
 fn run(op: Operation, out: &mut Output) -> io::Result<bool> {
     match op {
+        Operation::Pack(pack) => {
+            pack.stage()?;
+            Ok(false)
+        }
         Operation::Status { path } => {
             let _lock = destination::existing(&path, true)?;
             if transaction::pending(&path)? {

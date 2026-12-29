@@ -67,6 +67,21 @@ const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder/src/scope.rs",
 );
 
+macro_rules! site {
+    ($($path:literal),+ $(,)?) => {
+        &[$((concat!(".zunder/site/", $path), include_str!(concat!("../templates/site/", $path)))),+]
+    };
+}
+pub const SITE: &[(&str, &str)] = site!(
+    "app/app.config.ts",
+    "duxt.build.ts",
+    "nuxt.config.ts",
+    "package.json",
+    "pnpm-lock.yaml",
+    "pnpm-workspace.yaml",
+    ".gitignore",
+);
+
 pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()> {
     for &(path, content) in FILES {
         let file = match path {
@@ -104,11 +119,11 @@ pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()>
     Ok(())
 }
 
-pub const REVISION: &str = "9652e0cc1b84ffec6b658b57d1035e88bf4fb85d";
+pub const REVISION: &str = "999de138b28d05405abd7ac249452b237b5c02a3";
 pub fn digest() -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
-    for (name, bytes) in FILES {
+    for (name, bytes) in FILES.iter().chain(SITE) {
         hash.update(name);
         hash.update([0]);
         hash.update(bytes);
