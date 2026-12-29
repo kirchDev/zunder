@@ -44,10 +44,11 @@ pub(crate) fn install(command: Command, flags: &[Arg]) -> Command {
 }
 
 impl Globals {
-    pub(crate) fn resolve(
-        matches: &ArgMatches,
+    pub(crate) fn validate<'a>(
+        matches: &'a ArgMatches,
         extra: &[(&str, &str)],
-    ) -> Result<Self, clap::Error> {
+        symbolic_format: Option<&str>,
+    ) -> Result<(&'a ArgMatches, String), clap::Error> {
         let mut level = matches;
         let mut path = Vec::new();
         while let Some((name, child)) = crate::registered_subcommand(level) {
@@ -67,6 +68,7 @@ impl Globals {
         let formats: Vec<_> = extra
             .iter()
             .filter_map(|&(command, format)| (command == path).then_some(format))
+            .chain(symbolic_format)
             .collect();
         let output = zunder_output::Output::Formatted {
             default: "human",
@@ -82,14 +84,22 @@ impl Globals {
                 )
             })?
             .into();
+        Ok((level, format))
+    }
+
+    pub(crate) fn resolve(
+        matches: &ArgMatches,
+        extra: &[(&str, &str)],
+    ) -> Result<Self, clap::Error> {
+        let (level, format) = Self::validate(matches, extra, None)?;
         Ok(Self {
             format,
             color: level
                 .get_one::<ColorChoice>("zunder.color")
                 .copied()
                 .unwrap_or(ColorChoice::Auto),
-            quiet,
-            verbose,
+            quiet: level.get_count("zunder.quiet") > 0,
+            verbose: level.get_count("zunder.verbose"),
             no_input: level.get_count("zunder.no-input") > 0,
         })
     }

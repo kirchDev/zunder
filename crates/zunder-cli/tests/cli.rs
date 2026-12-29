@@ -338,7 +338,7 @@ fn portable_baseline() {
     assert_eq!(meta["revision"], "6a6c130c647f1767b372e2ba2368ec919b7c0928");
     assert_eq!(
         meta["scaffold"],
-        "0986e38a8ae270edeabde4eaa82f5d7293fd81c940b6dc7dec1f207662ce3b1c"
+        "896fb2732b4aefd895352c13cb911ecc474af7cb52eddc822cfea2d96797cc5f"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
@@ -796,4 +796,17 @@ fn refresh_and_read_only_checks_follow_a_flag_rename() {
     run(&root, &["status"], 0);
     refresh(&root, &old()).unwrap();
     assert!(fs::read_to_string(&skill).unwrap().contains("--old"));
+}
+
+#[test]
+fn completion_placeholder_uses_the_displayed_name() {
+    #[derive(clap::Subcommand)]
+    enum Tool {
+        Inspect,
+    }
+    let app = zunder::App::new("demo", "1.0", |_: Tool, _| panic!("dispatch")).completion();
+    let check = |text: &str| zunder_reference::validate(&app, &[], "README.md", text);
+    let examples = check("`demo completion <shell>`").unwrap();
+    assert!(!examples[0].matches("demo", &["completion".into(), "bash".into()]));
+    assert!(check("`demo completion <SHELL>`").is_err());
 }

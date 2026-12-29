@@ -13,11 +13,26 @@ enum Tool {
 
 #[derive(Subcommand)]
 enum Item {
+    #[command(
+        short_flag = 'r',
+        long_flag = "run",
+        visible_short_flag_alias = 'R',
+        visible_long_flag_alias = "start",
+        short_flag_alias = 'x',
+        long_flag_alias = "old"
+    )]
     #[command(about = ".Display *literal* \\item")]
     Show {
         name: String,
         #[arg(long, visible_alias="order", alias="internal-sort", value_parser=["asc", "desc"])]
         sort: Option<String>,
+        #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
+        port: Option<u16>,
+        #[arg(long, ignore_case = true, value_delimiter = ',', value_parser = clap::builder::PossibleValuesParser::new([
+            clap::builder::PossibleValue::new("one").alias("old"),
+            clap::builder::PossibleValue::new("two").hide(true),
+        ]))]
+        mode: Vec<String>,
         #[arg(long, hide = true)]
         secret: bool,
     },
@@ -68,13 +83,86 @@ fn renders_public_paths_and_literal_help() {
 }
 
 #[test]
+fn bare_handler_only_changes_the_empty_invocation() {
+    let demo = || app().bare(|| zunder::Outcome::Success("bare".into()));
+    let mut out = vec![];
+    assert_eq!(
+        demo().run_from(["demo", "--help"], &mut out, Vec::new()),
+        std::process::ExitCode::SUCCESS
+    );
+    let help = String::from_utf8(out).unwrap();
+    let usage = help
+        .lines()
+        .find(|line| line.starts_with("Usage:"))
+        .unwrap();
+    assert!(usage.ends_with("<COMMAND>"));
+    let pages = Reference::render(&demo().command().unwrap());
+    for page in [pages.markdown, pages.man, pages.skill] {
+        assert!(page.contains(usage), "{usage}");
+    }
+    out = vec![];
+    assert_eq!(
+        demo().run_from(["demo"], &mut out, Vec::new()),
+        std::process::ExitCode::SUCCESS
+    );
+    assert_eq!(out, b"bare");
+    assert!(zunder_reference::validate(&demo(), &[], "README.md", "`demo`").is_ok());
+}
+
+#[test]
+fn placeholders_keep_the_declared_type_and_do_not_authorize_execution() {
+    let check = |text: &str| zunder_reference::validate(&app(), &[], "README.md", text);
+    let sample = check("`demo item show <NAME> --port=<PORT>`").unwrap();
+    for port in ["<PORT>", "1", "8080"] {
+        let args = ["item", "show", "<NAME>", &format!("--port={port}")].map(String::from);
+        assert!(!sample[0].matches("demo", &args));
+    }
+    for line in [
+        "demo item show a --port <PORT>",
+        "demo item show a --port 8080",
+        "demo --color <COLOR> item show a --format <FORMAT>",
+        "demo item show --port <PORT> -- <NAME>",
+    ] {
+        check(&format!("`{line}`")).unwrap();
+    }
+}
+
+#[test]
+fn public_command_flags_select_the_same_path_as_names() {
+    for name in ["show", "-r", "--run", "-R", "--start"] {
+        let line = format!("demo i {name} example --sort asc");
+        let args: Vec<_> = line.split_whitespace().map(String::from).collect();
+        app().check_args(&args).unwrap();
+        let examples =
+            zunder_reference::validate(&app(), &[], "docs/demo.md", &format!("`{line}`")).unwrap();
+        assert!(examples[0].matches("demo", &args[1..]));
+    }
+    zunder_reference::validate(&app(), &[], "docs/demo.md", "`demo i show -- --run`").unwrap();
+}
+
+#[test]
 fn validate_markdown_against_the_live_app() {
     let check = |text: &str| zunder_reference::validate(&app(), &["d"], "docs/guide.md", text);
     let valid = check("Try `d i show 'two words' --order asc`.\n~~~bash\n$ demo item show <NAME> --sort <SORT>\ndemo item show -- --old\n~~~").unwrap();
+    check("`demo item show a --mode ONE`").unwrap();
     assert_eq!(valid.len(), 3);
     assert_eq!(valid[0].line(), 1);
     assert_eq!(valid[1].line(), 3);
     for line in [
+        "demo item show a --mode old",
+        "demo item show a --mode=OLD",
+        "demo item show a --mode one,old",
+        "demo item show a --mode two",
+        "demo item show a --port 80",
+        "demo item show a --port <NAME>",
+        "demo item show a --port <PORT> --sort bad",
+        "demo item show a --port <PORT> --format yaml",
+        "demo item show a --port <PORT> --quiet --verbose",
+        "demo item show --port <PORT>",
+        "demo item --old x",
+        "demo item -x x",
+        "demo --run x",
+        "demo item -- --run x",
         "demo item show a --old-format json",
         "demo item write --sort asc",
         "demo item show a --sort maybe",

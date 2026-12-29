@@ -101,49 +101,71 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
     };
     let prefix = words[index].to_string_lossy().into_owned();
 
-    // The engine can fall back to hidden candidates when only those match.
+    // clap_complete only descends through command names. Start it at the
+    // selected command so a command flag and its name have identical results.
+    let mut level = &*command;
+    let mut start = 0;
+    let mut escaped = false;
+    for (i, word) in words.iter().enumerate().take(index).skip(1) {
+        if word == "--" {
+            escaped = true;
+            break;
+        }
+        let Some(name) = word.to_str() else { continue };
+        if let Some(next) = level.find_subcommand(name) {
+            if next.is_hide_set() || !next.get_name_and_visible_aliases().contains(&name) {
+                return Some(Outcome::Success(String::new()));
+            }
+            level = next;
+            start = i;
+        } else if name.starts_with('-')
+            && let Some(next) = level
+                .get_subcommands()
+                .find(|child| crate::command_flags(child).any(|flag| flag == name))
+        {
+            level = next;
+            start = i;
+        }
+    }
+
     let candidates = match engine::complete(
-        command,
-        words.clone(),
-        index,
+        &mut level.clone(),
+        words.split_off(start),
+        index - start,
         env::current_dir().ok().as_deref(),
     ) {
         Ok(values) => values,
         Err(error) => return Some(Outcome::Error(format!("completion: {error}\n"))),
     };
-    let mut level = &*command;
-    for word in words[1..index.max(1)].iter().filter_map(|s| s.to_str()) {
-        if let Some(next) = level.find_subcommand(word) {
-            if next.is_hide_set() || !next.get_name_and_visible_aliases().contains(&word) {
-                return Some(Outcome::Success(String::new()));
-            }
-            level = next;
-        }
-    }
     // clap_complete groups all spellings by id and returns only the first.
     let mut words = Vec::new();
     for candidate in candidates.iter().filter(|c| !c.is_hide_set()) {
         let word = candidate.get_value().to_string_lossy();
         if let Some(child) = level.find_subcommand(word.as_ref()) {
-            words.extend(
-                child
-                    .get_name_and_visible_aliases()
-                    .into_iter()
-                    .filter(|s| s.starts_with(&prefix))
-                    .map(str::to_owned),
-            );
-        } else if let Some(name) = word.strip_prefix("--")
-            && let Some(longs) = level
-                .get_arguments()
-                .filter_map(|a| a.get_long_and_visible_aliases())
-                .find(|names| names.contains(&name))
+            if !escaped {
+                words.extend(
+                    child
+                        .get_name_and_visible_aliases()
+                        .into_iter()
+                        .filter(|s| s.starts_with(&prefix))
+                        .map(str::to_owned),
+                );
+            }
+        } else if let Some(id) = candidate.get_id().and_then(|id| id.strip_prefix("arg::"))
+            && let Some(arg) = level.get_arguments().find(|arg| arg.get_id() == id)
+            && (prefix == "-" || prefix.is_empty() || prefix.starts_with("--"))
         {
-            words.extend(
-                longs
-                    .into_iter()
-                    .map(|name| format!("--{name}"))
-                    .filter(|s| s.starts_with(&prefix)),
-            );
+            let longs = arg
+                .get_long_and_visible_aliases()
+                .into_iter()
+                .flatten()
+                .map(|name| format!("--{name}"));
+            let shorts = arg
+                .get_short_and_visible_aliases()
+                .into_iter()
+                .flatten()
+                .map(|name| format!("-{name}"));
+            words.extend(longs.chain(shorts).filter(|s| s.starts_with(&prefix)));
         } else {
             words.push(word.into_owned());
         }

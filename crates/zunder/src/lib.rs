@@ -114,19 +114,38 @@ impl<'a, C: Subcommand> App<'a, C> {
 
     /// Build the same validated clap tree as dispatch, without running any handler.
     pub fn command(&self) -> Result<Command, String> {
-        self.compose(self.bare.is_none())
-            .map(|(command, _)| command)
+        self.compose(true).map(|(command, _)| command)
     }
 
     /// Parse an invocation including argv[0], checking command-specific output
     /// settings without calling a built-in or domain handler.
     pub fn check_args(&self, args: &[String]) -> Result<(), String> {
-        let (command, tool) = self.compose(self.bare.is_none() || args.len() != 1)?;
+        self.check_example_args(args, &[])
+    }
+
+    // Only the reference checker may treat displayed value names as symbolic.
+    // Dispatch and literal checks always retain the original value parsers.
+    #[doc(hidden)]
+    pub fn check_example_args(
+        &self,
+        args: &[String],
+        placeholders: &[(usize, Id, String)],
+    ) -> Result<(), String> {
+        let (mut command, tool) = self.compose(self.bare.is_none() || args.len() != 1)?;
+        if !placeholders.is_empty() {
+            command = symbolic(command, 0, placeholders);
+        }
         let args = scope::options(&command, &tool, args.iter().map(OsString::from).collect());
         match command.try_get_matches_from(args) {
-            Ok(matches) => Globals::resolve(&matches, &self.formats)
-                .map(|_| ())
-                .map_err(|e| e.to_string()),
+            Ok(matches) => {
+                let format = placeholders
+                    .iter()
+                    .find(|(_, id, _)| id == "zunder.format")
+                    .map(|(_, _, value)| value.as_str());
+                Globals::validate(&matches, &self.formats, format)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
             Err(e) if !e.use_stderr() => Ok(()),
             Err(e) => Err(e.to_string()),
         }
@@ -212,6 +231,44 @@ impl<'a, C: Subcommand> App<'a, C> {
             })
             .render(stdout, stderr)
     }
+}
+
+// A symbolic value still participates in clap's arity, required-argument and
+// conflict checks. Never relax a sibling's parser or accept a different literal.
+fn symbolic(command: Command, depth: usize, placeholders: &[(usize, Id, String)]) -> Command {
+    command
+        .mut_args(|arg| {
+            let Some((_, _, token)) = placeholders.iter().find(|(level, id, _)| {
+                id == arg.get_id()
+                    && (*level == depth || matches!(id.as_str(), "zunder.color" | "zunder.format"))
+            }) else {
+                return arg;
+            };
+            let token = token.clone();
+            arg.value_parser(move |value: &str| {
+                if value == token {
+                    Ok(value.to_owned())
+                } else {
+                    Err(format!("expected {token}"))
+                }
+            })
+        })
+        .mut_subcommands(|child| symbolic(child, depth + 1, placeholders))
+}
+
+#[doc(hidden)]
+pub fn command_flags(child: &Command) -> impl Iterator<Item = String> + '_ {
+    let longs = child
+        .get_long_flag()
+        .into_iter()
+        .chain(child.get_visible_long_flag_aliases())
+        .map(|name| format!("--{name}"));
+    let shorts = child
+        .get_short_flag()
+        .into_iter()
+        .chain(child.get_visible_short_flag_aliases())
+        .map(|name| format!("-{name}"));
+    longs.chain(shorts).filter(|_| !child.is_hide_set())
 }
 
 // Like clap derive, use the empty argument ID to distinguish external data

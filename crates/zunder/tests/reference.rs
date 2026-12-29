@@ -13,9 +13,17 @@ enum Tool {
 #[derive(Subcommand)]
 enum Item {
     /// Display a *literal* item.
+    #[command(
+        short_flag = 'r',
+        long_flag = "run",
+        visible_short_flag_alias = 'R',
+        visible_long_flag_alias = "start",
+        short_flag_alias = 'x',
+        long_flag_alias = "old"
+    )]
     Show {
         name: String,
-        #[arg(long, visible_alias="order", alias="internal-sort", value_parser=["asc", "desc"])]
+        #[arg(short, visible_short_alias='S', short_alias='z', long, visible_alias="order", alias="internal-sort", value_parser=["asc", "desc"])]
         sort: Option<String>,
     },
     Write,
@@ -42,7 +50,7 @@ fn public_help_matches_dispatch() {
     let help = show.render_help().to_string();
     assert_eq!(String::from_utf8(stdout).unwrap().trim(), help.trim());
     for name in [
-        "demo item show",
+        "demo item {show|--run|-r}",
         "<NAME>",
         "--sort",
         "asc",
@@ -69,6 +77,13 @@ fn shell_registration_and_dynamic_candidates() {
             (vec![], "intern", "", "internal"),
             (vec!["i"], "sh", "show", "write"),
             (vec!["item", "show"], "--", "--order", "--internal-sort"),
+            (vec!["i", "-r"], "--", "--order", "--version"),
+            (vec!["i", "--run"], "--", "--sort", "--version"),
+            (vec!["i", "--start"], "--", "--order", "--version"),
+            (vec!["i", "-R"], "--", "--sort", "--version"),
+            (vec!["i", "-x"], "--", "", "--sort"),
+            (vec!["i", "--old"], "--", "", "--sort"),
+            (vec!["i", "--", "-r"], "--", "", "--sort"),
             (vec!["item", "show"], "--s", "--sort", "--secret"),
             (vec!["item", "show"], "--qui", "--quiet", "--secret"),
         ] {
@@ -86,6 +101,23 @@ fn shell_registration_and_dynamic_candidates() {
                 text.contains(wanted) && !text.contains(hidden),
                 "{prefix}: {text}"
             );
+        }
+        for name in ["show", "-r", "--run", "-R", "--start"] {
+            let mut out = vec![];
+            assert_eq!(
+                app().completion().run_from(
+                    ["demo", "--", "demo", "i", name, "-"],
+                    &mut out,
+                    Vec::new(),
+                ),
+                ExitCode::SUCCESS
+            );
+            let text = String::from_utf8(out).unwrap();
+            let flags: Vec<_> = text.lines().collect();
+            for expected in ["-s", "-S", "--sort", "--order"] {
+                assert!(flags.contains(&expected), "{name}: {text}");
+            }
+            assert!(!flags.contains(&"-z"));
         }
         return;
     }

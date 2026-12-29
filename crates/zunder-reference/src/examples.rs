@@ -1,4 +1,4 @@
-use clap::{Arg, Command, Subcommand};
+use clap::{Command, Subcommand, builder::PossibleValue};
 use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag, TagEnd};
 use zunder::App;
 
@@ -49,14 +49,8 @@ pub fn validate<C: Subcommand>(
             }
             return Ok(());
         }
-        let example = parse(&tree, text)
-            .and_then(|(words, literal)| {
-                app.check_args(&words)?;
-                Ok(Example {
-                    line,
-                    literal: literal.then_some(words),
-                })
-            })
+        let example = parse(app, &tree, text)
+            .map(|literal| Example { line, literal })
             .map_err(|error| format!("{path}:{line}: {error}"))?;
         examples.push(example);
         Ok(())
@@ -142,19 +136,33 @@ fn tokenize(text: &str) -> Result<Vec<String>, String> {
     Ok(words)
 }
 
-fn parse(mut cmd: &Command, text: &str) -> Result<(Vec<String>, bool), String> {
-    let mut words = tokenize(text)?;
+fn parse<C: Subcommand>(
+    app: &App<C>,
+    mut cmd: &Command,
+    text: &str,
+) -> Result<Option<Vec<String>>, String> {
+    let words = tokenize(text)?;
+    let mut depth = 0;
+    let mut placeholders = Vec::new();
     let mut positional = 1;
     let mut options = true;
-    let mut literal = true;
     let mut pending = None;
-    for word in &mut words[1..] {
-        let (arg, name, value) = if let Some(arg) = pending.take() {
-            (arg, None, word.as_str())
+    for word in &words[1..] {
+        let (arg, value) = if let Some(arg) = pending.take() {
+            (arg, word.as_str())
         } else if options && word == "--" {
             options = false;
             continue;
         } else if options && word.starts_with('-') && word != "-" {
+            if let Some(child) = cmd
+                .get_subcommands()
+                .find(|child| zunder::command_flags(child).any(|flag| flag == *word))
+            {
+                cmd = child;
+                depth += 1;
+                positional = 1;
+                continue;
+            }
             let (flag, value) = word
                 .split_once('=')
                 .map_or((word.as_str(), None), |(f, v)| (f, Some(v)));
@@ -181,7 +189,7 @@ fn parse(mut cmd: &Command, text: &str) -> Result<(Vec<String>, bool), String> {
                 pending = Some(arg);
                 continue;
             };
-            (arg, Some(flag), value)
+            (arg, value)
         } else if options && let Some(child) = cmd.find_subcommand(word.as_str()) {
             if child.is_hide_set()
                 || !child
@@ -191,6 +199,7 @@ fn parse(mut cmd: &Command, text: &str) -> Result<(Vec<String>, bool), String> {
                 return Err(format!("hidden command {word}"));
             }
             cmd = child;
+            depth += 1;
             positional = 1;
             continue;
         } else {
@@ -201,49 +210,35 @@ fn parse(mut cmd: &Command, text: &str) -> Result<(Vec<String>, bool), String> {
             if arg.get_num_args().unwrap().max_values() == 1 {
                 positional += 1;
             }
-            (arg, None, word.as_str())
+            (arg, word.as_str())
         };
         if value.contains(['<', '>']) {
-            literal = false;
-            let sample = placeholder(arg, value)?;
-            *word = match name {
-                Some(name) => format!("{name}={sample}"),
-                None => sample,
-            };
-        } else if arg
-            .get_possible_values()
-            .iter()
-            .any(|v| v.is_hide_set() && v.matches(value, arg.is_ignore_case_set()))
-        {
-            return Err(format!("hidden value for {}", arg.get_id()));
+            let expected = arg
+                .get_value_names()
+                .and_then(|names| names.first())
+                .map_or(arg.get_id().as_str(), |name| name.as_str());
+            if value != format!("<{expected}>") {
+                return Err(format!("expected <{expected}>, found {value}"));
+            }
+            placeholders.push((depth, arg.get_id().clone(), value.to_owned()));
+        } else {
+            let choices = arg.get_possible_values();
+            let ignore_case = arg.is_ignore_case_set();
+            for part in value.split(|c| Some(c) == arg.get_value_delimiter()) {
+                // PossibleValue::matches also accepts aliases, which clap omits from help.
+                if let Some(choice) = choices.iter().find(|v| v.matches(part, ignore_case))
+                    && (choice.is_hide_set()
+                        || !PossibleValue::new(choice.get_name().to_owned())
+                            .matches(part, ignore_case))
+                {
+                    return Err(format!("hidden value for {}", arg.get_id()));
+                }
+            }
         }
     }
     if let Some(arg) = pending {
         return Err(format!("missing value for {}", arg.get_id()));
     }
-    Ok((words, literal))
-}
-
-fn placeholder(arg: &Arg, value: &str) -> Result<String, String> {
-    let expected = arg
-        .get_value_names()
-        .and_then(|names| names.first())
-        .map_or_else(|| arg.get_id().to_string(), ToString::to_string)
-        .to_uppercase();
-    if value != format!("<{expected}>") {
-        return Err(format!("expected <{expected}>, found {value}"));
-    }
-    if let Some(choice) = arg
-        .get_possible_values()
-        .into_iter()
-        .find(|v| !v.is_hide_set())
-    {
-        return Ok(choice.get_name().into());
-    }
-    Ok(match arg.get_id().as_str() {
-        "zunder.format" => "human",
-        "zunder.schema" => "v1",
-        _ => "1",
-    }
-    .into())
+    app.check_example_args(&words, &placeholders)?;
+    Ok(placeholders.is_empty().then_some(words))
 }
