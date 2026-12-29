@@ -1635,6 +1635,7 @@ dependencies = [
  "toml",
  "zunder",
  "zunder-reference",
+ "zunder-registry",
  "zunder-term",
  "zunder-testing",
  "zunder-update",
@@ -1721,6 +1722,17 @@ dependencies = [
  "tempfile",
  "zunder",
  "zunder-version",
+]
+
+[[package]]
+name = "zunder-registry"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "tempfile",
+ "zunder",
+ "zunder-diagnostic",
+ "zunder-term",
 ]
 
 [[package]]

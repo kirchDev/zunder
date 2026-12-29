@@ -30,4 +30,5 @@ rustix = { version = "1", features = ["fs"] }
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 minisign = "0.11"
+zunder-registry = { version = "0.0.0", path = "../zunder-registry" }
 zunder-testing = { version = "0.0.0", path = "../zunder-testing" }
