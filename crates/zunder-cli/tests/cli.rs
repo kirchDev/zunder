@@ -283,6 +283,22 @@ fn busy_for_every_competitor() {
 }
 
 #[test]
+fn generated_project_ships_both_platforms() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let platform = path.join(".zunder/framework/zunder-platform/src");
+    for module in [
+        "access.rs",
+        "access/unix.rs",
+        "access/windows.rs",
+        "replace.rs",
+    ] {
+        assert!(platform.join(module).is_file(), "missing {module}");
+    }
+}
+
+#[test]
 fn portable_baseline() {
     let tmp = tempdir().unwrap();
     let path = tmp.path().join("demo");
@@ -290,10 +306,10 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "a596ea98ef2cd763eaab908f693726ebc83de61c");
+    assert_eq!(meta["revision"], "b98bfd36957bbd047ecaaa76f2660a0bd0025c9a");
     assert_eq!(
         meta["scaffold"],
-        "9faffcd8bab0d03a320997b72b2a64ce87c7f9ec64fc905079216d66bc75ee36"
+        "26abc70cde64506024b01cc6f82aabed6b1a79ee05411c0555f0bb06a7c5943a"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
