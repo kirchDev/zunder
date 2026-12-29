@@ -83,6 +83,7 @@ fn valid(entry: &Entry) -> bool {
                 | ".github/workflows/codeql.yml"
                 | ".github/workflows/promotion-pr.yml"
                 | ".github/dependabot.yml"
+                | "src/brand.rs"
                 | STATE
         ))
         && entry
