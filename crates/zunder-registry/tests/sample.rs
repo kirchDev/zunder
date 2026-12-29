@@ -1,5 +1,7 @@
 use std::{
-    env, fs,
+    env,
+    ffi::OsStr,
+    fs,
     process::{Command, ExitCode},
 };
 use zunder::{App, Outcome};
@@ -55,9 +57,9 @@ fn main() -> ExitCode {
             env::var_os(key)
         };
         let key = format!("{prefix}_TOKEN");
-        let token = read(&key).unwrap();
+        let token = read(&key).filter(|value| !value.is_empty());
         let secrets = registry.sensitive(Reader::Binary, |name| {
-            (name == key).then_some(token.as_os_str())
+            token.as_deref().filter(|_| name == key)
         });
         let mut reporter = Reporter::new(
             std::io::stderr(),
@@ -73,8 +75,12 @@ fn main() -> ExitCode {
             },
         )
         .unwrap();
+        let identity = token
+            .as_deref()
+            .unwrap_or(OsStr::new("anonymous"))
+            .to_string_lossy();
         reporter
-            .log(Level::Debug, &format!("probe {}", token.to_string_lossy()))
+            .log(Level::Debug, &format!("probe {identity}"))
             .unwrap();
         let diagnostic = Diagnostic::new("E.01", "sample", "help");
         let link = diagnostic.doc_link(|code| registry.link(code)).unwrap();
@@ -99,12 +105,12 @@ fn verify(tool: &str) {
     let root = tempfile::tempdir().unwrap();
     let prefix = tool.to_ascii_uppercase();
     let secret = format!("{tool}-synthetic-secret");
-    let run = |outcome: &str| {
+    let run = |outcome: &str, token: Option<&str>| {
         let output = Command::new(env::current_exe().unwrap())
             .env_clear()
             .current_dir(root.path())
             .args([tool, "-vv", "probe", outcome])
-            .env(format!("{prefix}_TOKEN"), &secret)
+            .envs(token.map(|value| (format!("{prefix}_TOKEN"), value)))
             .env(format!("{prefix}_LOG"), "false")
             .env("NO_COLOR", "0")
             .env("FORCE_COLOR", "1")
@@ -119,10 +125,20 @@ fn verify(tool: &str) {
         ["environment.md", "exits.md", "link"]
             .map(|file| fs::read_to_string(root.path().join(file)).unwrap())
     };
+    let anonymous = |token| {
+        let output = run("success", token);
+        assert_eq!(output.status.code(), Some(0), "{tool} anonymous probe");
+        assert_eq!(output.stderr, b"debug: probe anonymous\n");
+        pages()
+    };
+    let original = anonymous(None);
+    assert_eq!(anonymous(Some("")), original);
+    assert!(original[0].contains(&format!(
+        "| {prefix}_TOKEN | Binary | credential | anonymous | anonymous | yes | none |"
+    )));
     let mut evidence = Evidence::default();
-    let mut previous = None;
     for meaning in ["success", "finding", "error", "abort"] {
-        let output = run(meaning);
+        let output = run(meaning, Some(&secret));
         evidence.exit(
             "standard",
             "all",
@@ -138,17 +154,12 @@ fn verify(tool: &str) {
         assert!(output.stderr.starts_with(b"debug: probe [redacted]\n"));
         let current = pages();
         assert!(current.iter().all(|text| !text.contains(&secret)));
-        if let Some(old) = previous {
-            assert_eq!(old, current);
-        }
-        previous = Some(current);
+        assert_eq!(original, current);
     }
     product(tool, false)
         .unwrap()
         .check(Some(&evidence), None)
         .unwrap();
-    let original = previous.unwrap();
-    assert!(original[0].contains(&format!("{prefix}_TOKEN")));
     assert!(!original[0].contains(if tool == "oak" { "ELM_" } else { "OAK_" }));
     assert_eq!(
         original[2],
@@ -158,6 +169,6 @@ fn verify(tool: &str) {
             "https://elm.invalid/error"
         }
     );
-    assert_eq!(run("invalid").status.code(), Some(2));
+    assert_eq!(run("invalid", Some(&secret)).status.code(), Some(2));
     assert_eq!(pages(), original);
 }
