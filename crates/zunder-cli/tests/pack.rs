@@ -762,8 +762,7 @@ fn action_step(root: &Path) -> Command {
 }
 
 fn action_steps(text: &str) -> Vec<String> {
-    text
-        .split("      run: |\n")
+    text.split("      run: |\n")
         .skip(1)
         .map(|part| {
             part.lines()
@@ -792,6 +791,7 @@ fn gitignore_sync_action_uses_the_runner_target() {
     product_release(root, "gitignore-sync", "1.2.3", "#!/bin/sh\necho 1.2.3\n");
     verifier(root);
     let requests = root.join("requests");
+    tool(&root.join("sysctl"), "echo 1");
     for (os, arch, target) in [
         ("Linux", "ARM64", "aarch64-unknown-linux-musl"),
         ("Linux", "X64", "x86_64-unknown-linux-musl"),
@@ -812,6 +812,48 @@ fn gitignore_sync_action_uses_the_runner_target() {
     for (os, arch) in [("Windows", "X64"), ("Linux", "X86")] {
         let out = gis_action(root, "latest", os, arch).output().unwrap();
         assert!(!out.status.success() && !requests.exists(), "{out:?}");
+    }
+}
+
+#[test]
+fn standalone_installers_detect_translated_apple_silicon() {
+    for bin in ["gitignore-sync", "bumpthis", "forgemap"] {
+        let tmp = tempdir().unwrap();
+        let root = tmp.path();
+        let script = match bin {
+            "gitignore-sync" => "#!/bin/sh\necho 1.2.3\n".to_string(),
+            _ => format!("#!/bin/sh\necho '{bin} 1.2.3'\n"),
+        };
+        product_release(root, bin, "1.2.3", &script);
+        verifier(root);
+        tool(
+            &root.join("uname"),
+            "case $1 in -s) echo Darwin ;; -m) echo x86_64 ;; esac",
+        );
+        let requests = root.join("requests");
+        for (case, probe) in [
+            ("translated", "echo 1"),
+            ("intel", "echo 0"),
+            ("absent", "exit 1"),
+        ] {
+            tool(
+                &root.join("sysctl"),
+                &format!(r#"test "$*" = "-n sysctl.proc_translated"; {probe}"#),
+            );
+            run(offline(root).args(["--version", "1.2.3", "--dir", case]));
+            let urls = fs::read_to_string(&requests).unwrap();
+            let arch = if case == "translated" && bin != "forgemap" {
+                "aarch64"
+            } else {
+                "x86_64"
+            };
+            let asset = format!("/{bin}-{arch}-apple-darwin.tar.gz");
+            assert!(
+                urls.lines().any(|url| url.ends_with(&asset)),
+                "{case}: {urls}"
+            );
+            fs::remove_file(&requests).unwrap();
+        }
     }
 }
 

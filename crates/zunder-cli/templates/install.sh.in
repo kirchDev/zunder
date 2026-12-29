@@ -42,6 +42,14 @@ download_tag=
 @normalize@
 tag=$prefix$version
 release=${base%/}/${download_tag:-$tag}
+native_platform() {
+  os=$(uname -s)
+  arch=$(uname -m)
+  if [ "$os:$arch" = Darwin:x86_64 ] && [ "$(sysctl -n sysctl.proc_translated 2>/dev/null || true)" = 1 ]; then
+    arch=arm64
+  fi
+  printf '%s:%s' "$os" "$arch"
+}
 case "@platform@" in
   Linux:x86_64|Linux:amd64) target=x86_64-unknown-linux-musl ;;
   Linux:aarch64|Linux:arm64) target=aarch64-unknown-linux-musl ;;

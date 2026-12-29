@@ -170,7 +170,7 @@ version=${GITIGNORE_SYNC_VERSION:-latest}
 api=${GITIGNORE_SYNC_API_URL:-$api}
 base=${GITIGNORE_SYNC_RELEASE_URL:-$base}
 alias=gis"#;
-                platform = "${_ZUNDER_GIS_PLATFORM:-$(uname -s):$(uname -m)}";
+                platform = "${_ZUNDER_GIS_PLATFORM:-$(native_platform)}";
                 reported = "$version";
                 legacy = include_str!("../templates/attestation.sh.in");
                 r#"  0.7.0|0.7.1|0.7.2|0.8.0|0.9.0|0.10.0|0.10.1|0.11.0|0.11.1|0.11.2|0.12.0|0.12.1|0.13.0)
@@ -181,7 +181,7 @@ alias=gis"#;
             }
             ("kirchDev/bumpthis", "bumpthis") => {
                 defaults = "base=${BUMPTHIS_ASSET_BASE_URL:-$base}";
-                platform = "${_ZUNDER_BUMPTHIS_PLATFORM:-$(uname -s):$(uname -m)}";
+                platform = "${_ZUNDER_BUMPTHIS_PLATFORM:-$(native_platform)}";
                 // Action mirrors use the requested directory. Signatures and receipts use the product tag.
                 normalize = r#"if [ -n "${_ZUNDER_BUMPTHIS_PLATFORM:-}" ]; then download_tag=$version; fi
 case $version in
