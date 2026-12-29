@@ -293,7 +293,7 @@ fn portable_baseline() {
     assert_eq!(meta["revision"], "6a6c130c647f1767b372e2ba2368ec919b7c0928");
     assert_eq!(
         meta["scaffold"],
-        "6d0e8db4de9d76a81982bc78f894ecee1eee48c9d8ffe21bd9e20247b522cc5d"
+        "ff08d26428ffa84d90271a9fedaf2be9cbff2c1bdf633c090641f16e704af3c8"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
@@ -612,4 +612,25 @@ fn command_status_survives_closed_pipes() {
             .unwrap();
         assert_eq!(status.code(), Some(2), "{command}");
     }
+}
+
+#[test]
+fn sync_protects_the_site_preset_and_leaves_tool_inputs_alone() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let site = path.join(".zunder/site");
+    let package: serde_json::Value =
+        serde_json::from_slice(&fs::read(site.join("package.json")).unwrap()).unwrap();
+    assert_eq!(package["dependencies"]["@kirchdev/duxt"], "0.28.0");
+    let config = path.join("site.json");
+    fs::write(&config, "owner input").unwrap();
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    fs::write(site.join("package.json"), "local edit").unwrap();
+    assert!(run(&path, &["sync"], 1).contains(".zunder/site/package.json"));
+    assert_eq!(
+        fs::read_to_string(site.join("package.json")).unwrap(),
+        "local edit"
+    );
+    assert_eq!(fs::read_to_string(config).unwrap(), "owner input");
 }
