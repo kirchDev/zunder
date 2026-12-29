@@ -12,7 +12,7 @@ mod transaction;
 mod update;
 mod verify;
 
-pub use client::{Client, Response, Transport};
+pub use client::{Client, JsonPost, Response, Transport};
 pub use install::{Installation, Kind, Ownership};
 pub use notice::{LastCheck, Notice};
 pub use update::Update;

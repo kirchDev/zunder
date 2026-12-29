@@ -7,6 +7,7 @@ license = "MIT"
 publish = false
 
 [dependencies]
+zunder-process = { version = "0.0.0", path = "../zunder-process", optional = true }
 clap = { version = "4.6", features = ["derive"] }
 clap_lex = "1.1"
 serde = { version = "1", features = ["derive"] }
@@ -20,6 +21,8 @@ zunder-update = { version = "0.0.0", path = "../zunder-update", optional = true 
 
 [features]
 update = ["dep:zunder-update"]
+process = ["dep:zunder-process"]
+https-hooks = ["process", "update", "zunder-process/https"]
 
 [dev-dependencies]
 tempfile = "3"

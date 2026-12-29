@@ -1573,6 +1573,7 @@ dependencies = [
  "zunder-config",
  "zunder-diagnostic",
  "zunder-output",
+ "zunder-process",
  "zunder-term",
  "zunder-update",
  "zunder-version",
@@ -1628,6 +1629,7 @@ dependencies = [
  "zunder",
  "zunder-diagnostic",
  "zunder-output",
+ "zunder-platform",
  "zunder-term",
 ]
 
@@ -1651,6 +1653,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "zunder-process"
+version = "0.0.0"
+dependencies = [
+ "rustix",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "zunder-platform",
+ "zunder-term",
+ "zunder-update",
+]
+
+[[package]]
 name = "zunder-term"
 version = "0.0.0"
 dependencies = [
@@ -1670,7 +1685,9 @@ dependencies = [
  "sha2",
  "tar",
  "tempfile",
+ "zunder",
  "zunder-mcp",
+ "zunder-term",
  "zunder-update",
 ]
 

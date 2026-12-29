@@ -36,6 +36,8 @@ mod scope;
 pub use globals::Globals;
 pub use info::Info;
 pub use zunder_config as config;
+#[cfg(feature = "process")]
+pub use zunder_process as process;
 #[cfg(feature = "update")]
 pub use zunder_update as update;
 pub use zunder_version::BuildIdentity;
