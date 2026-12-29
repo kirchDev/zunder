@@ -27,7 +27,7 @@ enum Item {
         #[arg(long, visible_alias="order", alias="internal-sort", value_parser=["asc", "desc"])]
         sort: Option<String>,
         #[arg(long, value_parser = clap::value_parser!(u16).range(1024..))]
-        port: Option<u16>,
+        port: Vec<u16>,
         #[arg(long, ignore_case = true, value_delimiter = ',', value_parser = clap::builder::PossibleValuesParser::new([
             clap::builder::PossibleValue::new("one").alias("old"),
             clap::builder::PossibleValue::new("two").hide(true),
@@ -119,12 +119,61 @@ fn placeholders_keep_the_declared_type_and_do_not_authorize_execution() {
     }
     for line in [
         "demo item show a --port <PORT>",
+        "demo item show a --mode <MODE> --mode ONE",
+        "demo item show a --format <FORMAT> --format json",
         "demo item show a --port 8080",
         "demo --color <COLOR> item show a --format <FORMAT>",
         "demo item show --port <PORT> -- <NAME>",
     ] {
         check(&format!("`{line}`")).unwrap();
     }
+}
+
+#[test]
+fn repeated_arguments_validate_each_literal_alongside_placeholders() {
+    for (first, second) in [("<PORT>", "8081"), ("8081", "<PORT>"), ("<PORT>", "<PORT>")] {
+        let line = format!("demo item show a --port {first} --port {second}");
+        let args: Vec<_> = line.split_whitespace().map(String::from).collect();
+        let examples =
+            zunder_reference::validate(&app(), &[], "docs/demo.md", &format!("`{line}`")).unwrap();
+        assert!(!examples[0].matches("demo", &args[1..]));
+    }
+    for value in ["80", "invalid", "<NAME>"] {
+        let text = format!("line\n`demo item show a --port <PORT> --port {value}`");
+        let err = zunder_reference::validate(&app(), &[], "docs/demo.md", &text).unwrap_err();
+        assert!(err.contains("docs/demo.md:2"), "{err}");
+    }
+}
+
+#[test]
+fn schema_placeholder_is_symbolic_only_in_its_declared_position() {
+    let check = |text: &str| zunder_reference::validate(&app(), &[], "README.md", text);
+    for line in [
+        "demo info --output-schema <v1|legacy>",
+        "demo --output-schema '<v1|legacy>' info",
+        "demo info --output-schema=<v1|legacy> --output-schema legacy",
+    ] {
+        let examples = check(&format!("`{line}`")).unwrap();
+        let args: Vec<_> = line.split_whitespace().skip(1).map(String::from).collect();
+        assert!(!examples[0].matches("demo", &args));
+    }
+    for line in [
+        "demo info --output-schema <v1|other>",
+        "demo info --output-schema <v1|legacy> --output-schema other",
+        "demo info --output-schema <v1|legacy> --output-schema v1 --output-schema legacy",
+        "demo info --format <FORMAT> --format yaml",
+        "demo info --output-schema <v1|legacy>|cat",
+        "demo info --output-schema v1|legacy",
+        "demo item show <v1|legacy>",
+        "demo item show a|cat",
+    ] {
+        assert!(check(&format!("`{line}`")).is_err(), "{line}");
+    }
+    assert!(
+        app()
+            .check_args(&["demo", "info", "--output-schema", "<v1|legacy>"].map(String::from))
+            .is_err()
+    );
 }
 
 #[test]

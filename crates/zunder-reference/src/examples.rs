@@ -124,7 +124,10 @@ fn tokenize(text: &str) -> Result<Vec<String>, String> {
                 if ch.is_whitespace() {
                     break;
                 }
-                if !ch.is_alphanumeric() && !"-_./:=,+@%<>".contains(ch) {
+                // An alternative separator is provisional until the entire
+                // placeholder matches this argument's displayed value name.
+                let alternative = ch == '|' && word.contains('<') && !word.contains('>');
+                if !alternative && !ch.is_alphanumeric() && !"-_./:=,+@%<>".contains(ch) {
                     return Err(format!("unsupported shell syntax {ch}"));
                 }
                 word.push(ch);

@@ -47,7 +47,7 @@ impl Globals {
     pub(crate) fn validate<'a>(
         matches: &'a ArgMatches,
         extra: &[(&str, &str)],
-        symbolic_format: Option<&str>,
+        placeholders: &[(usize, clap::Id, String)],
     ) -> Result<(&'a ArgMatches, String), clap::Error> {
         let mut level = matches;
         let mut path = Vec::new();
@@ -68,7 +68,6 @@ impl Globals {
         let formats: Vec<_> = extra
             .iter()
             .filter_map(|&(command, format)| (command == path).then_some(format))
-            .chain(symbolic_format)
             .collect();
         let output = zunder_output::Output::Formatted {
             default: "human",
@@ -76,7 +75,11 @@ impl Globals {
             json: zunder_output::Json::New,
         };
         let format = output
-            .format(matches)
+            .example_format(matches, |id, value| {
+                placeholders
+                    .iter()
+                    .any(|(_, arg, token)| arg == id && token == value)
+            })
             .map_err(|error| {
                 clap::Error::raw(
                     clap::error::ErrorKind::InvalidValue,
@@ -91,7 +94,7 @@ impl Globals {
         matches: &ArgMatches,
         extra: &[(&str, &str)],
     ) -> Result<Self, clap::Error> {
-        let (level, format) = Self::validate(matches, extra, None)?;
+        let (level, format) = Self::validate(matches, extra, &[])?;
         Ok(Self {
             format,
             color: level

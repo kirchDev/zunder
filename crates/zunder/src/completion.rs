@@ -62,6 +62,32 @@ pub fn script(name: &str, shell: &str) -> Outcome {
     }
 }
 
+// Attached values already finish the option in this word.
+fn value_option<'a>(command: &'a Command, word: &str) -> Option<&'a Arg> {
+    let arg = if let Some(long) = word.strip_prefix("--") {
+        command.get_arguments().find(|arg| {
+            arg.get_long_and_visible_aliases()
+                .is_some_and(|names| names.contains(&long))
+        })?
+    } else {
+        let mut shorts = word.strip_prefix('-')?.chars();
+        loop {
+            let short = shorts.next()?;
+            let arg = command.get_arguments().find(|arg| {
+                arg.get_short_and_visible_aliases()
+                    .is_some_and(|names| names.contains(&short))
+            })?;
+            if arg.get_action().takes_values() {
+                if !shorts.as_str().is_empty() {
+                    return None;
+                }
+                break arg;
+            }
+        }
+    };
+    (arg.get_action().takes_values() && !arg.is_require_equals_set()).then_some(arg)
+}
+
 pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
     let shell = env::var(variable(command.get_name())).ok()?;
     if shell.is_empty() || shell == "0" {
@@ -106,12 +132,32 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
     let mut level = &*command;
     let mut start = 0;
     let mut escaped = false;
-    for (i, word) in words.iter().enumerate().take(index).skip(1) {
+    let mut pending: Option<(&Arg, usize)> = None;
+    for (i, word) in words.iter_mut().enumerate().take(index).skip(1) {
+        let Some(name) = word.to_str() else { continue };
+        if let Some((arg, count)) = pending.take()
+            && (!name.starts_with('-') || name == "-" || arg.is_allow_hyphen_values_set())
+            && !(level.is_subcommand_precedence_over_arg_set()
+                && level.find_subcommand(name).is_some())
+        {
+            if count + 1 < arg.get_num_args().unwrap().max_values()
+                && arg
+                    .get_value_terminator()
+                    .is_none_or(|v| v.as_str() != name)
+            {
+                pending = Some((arg, count + 1));
+            }
+            // clap_complete checks command names before pending option values.
+            // Keep the value slot but prevent it selecting a child a second time.
+            if level.find_subcommand(name).is_some() {
+                word.clear();
+            }
+            continue;
+        }
         if word == "--" {
             escaped = true;
             break;
         }
-        let Some(name) = word.to_str() else { continue };
         if let Some(next) = level.find_subcommand(name) {
             if next.is_hide_set() || !next.get_name_and_visible_aliases().contains(&name) {
                 return Some(Outcome::Success(String::new()));
@@ -125,6 +171,8 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
         {
             level = next;
             start = i;
+        } else if let Some(arg) = value_option(level, name) {
+            pending = Some((arg, 0));
         }
     }
 
@@ -169,6 +217,14 @@ pub fn early(command: &mut Command, args: &[OsString]) -> Option<Outcome> {
         } else {
             words.push(word.into_owned());
         }
+    }
+    if !escaped && pending.is_none_or(|(arg, n)| n >= arg.get_num_args().unwrap().min_values()) {
+        words.extend(
+            level
+                .get_subcommands()
+                .flat_map(crate::command_flags)
+                .filter(|flag| flag.starts_with(&prefix)),
+        );
     }
     let values: Vec<_> = words
         .into_iter()

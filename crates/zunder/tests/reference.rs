@@ -3,8 +3,15 @@ use zunder::{App, Builtin};
 
 #[derive(Subcommand)]
 enum Tool {
-    #[command(subcommand, visible_alias = "i", alias = "internal")]
-    Item(Item),
+    #[command(visible_alias = "i", alias = "internal")]
+    Item {
+        #[arg(short, long, visible_alias = "tag", visible_short_alias = 'L')]
+        label: Option<String>,
+        #[arg(long)]
+        top: bool,
+        #[command(subcommand)]
+        command: Option<Item>,
+    },
     Info,
     #[command(hide = true)]
     Private,
@@ -76,6 +83,22 @@ fn shell_registration_and_dynamic_candidates() {
             (vec![], "priv", "", "private"),
             (vec![], "intern", "", "internal"),
             (vec!["i"], "sh", "show", "write"),
+            (vec!["i"], "--r", "--run", "--start"),
+            (vec!["item"], "--st", "--start", "--run"),
+            (vec!["item", "--"], "-", "", "--run"),
+            (vec![], "-", "", "--start"),
+            (vec!["item", "--label", "show"], "--", "--top", "--sort"),
+            (vec!["item", "--tag", "show"], "--", "--top", "--sort"),
+            (vec!["item", "-l", "show"], "--", "--top", "--sort"),
+            (vec!["item", "-L", "show"], "--", "--top", "--sort"),
+            (vec!["item", "--label=show"], "--", "--top", "--sort"),
+            (
+                vec!["item", "--label", "show", "show"],
+                "--",
+                "--sort",
+                "--top",
+            ),
+            (vec!["item", "--label"], "--r", "", "--run"),
             (vec!["item", "show"], "--", "--order", "--internal-sort"),
             (vec!["i", "-r"], "--", "--order", "--version"),
             (vec!["i", "--run"], "--", "--sort", "--version"),
@@ -101,6 +124,21 @@ fn shell_registration_and_dynamic_candidates() {
                 text.contains(wanted) && !text.contains(hidden),
                 "{prefix}: {text}"
             );
+        }
+        let mut out = vec![];
+        assert_eq!(
+            app()
+                .completion()
+                .run_from(["demo", "--", "demo", "item", "-"], &mut out, Vec::new()),
+            ExitCode::SUCCESS
+        );
+        let text = String::from_utf8(out).unwrap();
+        let flags: Vec<_> = text.lines().collect();
+        for flag in ["--run", "--start", "-r", "-R"] {
+            assert_eq!(flags.iter().filter(|&&s| s == flag).count(), 1, "{text}");
+        }
+        for hidden in ["--old", "-x"] {
+            assert!(!flags.contains(&hidden), "{text}");
         }
         for name in ["show", "-r", "--run", "-R", "--start"] {
             let mut out = vec![];

@@ -137,15 +137,9 @@ impl<'a, C: Subcommand> App<'a, C> {
         }
         let args = scope::options(&command, &tool, args.iter().map(OsString::from).collect());
         match command.try_get_matches_from(args) {
-            Ok(matches) => {
-                let format = placeholders
-                    .iter()
-                    .find(|(_, id, _)| id == "zunder.format")
-                    .map(|(_, _, value)| value.as_str());
-                Globals::validate(&matches, &self.formats, format)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            }
+            Ok(matches) => Globals::validate(&matches, &self.formats, placeholders)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
             Err(e) if !e.use_stderr() => Ok(()),
             Err(e) => Err(e.to_string()),
         }
@@ -240,17 +234,26 @@ fn symbolic(command: Command, depth: usize, placeholders: &[(usize, Id, String)]
         .mut_args(|arg| {
             let Some((_, _, token)) = placeholders.iter().find(|(level, id, _)| {
                 id == arg.get_id()
-                    && (*level == depth || matches!(id.as_str(), "zunder.color" | "zunder.format"))
+                    && !matches!(id.as_str(), "zunder.format" | "zunder.schema")
+                    && (*level == depth || id == "zunder.color")
             }) else {
                 return arg;
             };
+            // clap exposes the erased parser through Command. The outer command
+            // still owns arity, delimiters and relationships between arguments.
+            let literal = Command::new("example").arg(
+                Arg::new(arg.get_id().clone())
+                    .ignore_case(arg.is_ignore_case_set())
+                    .value_parser(arg.get_value_parser().clone()),
+            );
             let token = token.clone();
             arg.value_parser(move |value: &str| {
-                if value == token {
-                    Ok(value.to_owned())
-                } else {
-                    Err(format!("expected {token}"))
+                if value != token {
+                    literal
+                        .clone()
+                        .try_get_matches_from(["example", "--", value])?;
                 }
+                Ok::<_, clap::Error>(value.to_owned())
             })
         })
         .mut_subcommands(|child| symbolic(child, depth + 1, placeholders))
