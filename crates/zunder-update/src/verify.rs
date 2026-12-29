@@ -46,7 +46,7 @@ impl<T: Transport> Client<'_, T> {
             key.verify(&bytes, &sig, false)
                 .map_err(|_| Error::Signature(file.into()))?;
             let hash = digest(&bytes);
-            if sig.trusted_comment() != format!("{} tag={tag} file={file} sha256={hash}", p.bin) {
+            if !comment_matches(sig.trusted_comment(), &p.bin, &tag, file, &hash) {
                 return Err(Error::Signature(file.into()));
             }
             Ok((bytes, hash))
@@ -71,6 +71,10 @@ impl Product {
             self.bin.clone()
         }
     }
+}
+
+fn comment_matches(comment: &str, bin: &str, tag: &str, file: &str, hash: &str) -> bool {
+    comment == format!("{bin} tag={tag} file={file} sha256={hash}")
 }
 
 fn checksum(bytes: &[u8], name: &str, digest: &str) -> Result<(), Error> {
@@ -141,3 +145,6 @@ fn unpack(input: &[u8], name: &str) -> Option<Vec<u8>> {
         && tail.iter().all(|b| *b == 0))
     .then_some(binary)
 }
+
+#[cfg(test)]
+mod conformance;

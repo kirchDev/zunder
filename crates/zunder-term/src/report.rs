@@ -1,4 +1,4 @@
-use crate::{CheckedWriter, ColorChoice, ColorEnv, Stream, sanitize};
+use crate::{CheckedWriter, ColorChoice, ColorEnv, Palette, Role, Stream, sanitize};
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::time::{Duration, Instant};
@@ -21,6 +21,8 @@ pub struct ReportOptions<'a> {
     pub stderr_terminal: bool,
     pub ci: bool,
     pub color: ColorChoice,
+    pub palette: Option<Palette>,
+    pub truecolor: bool,
     pub color_env: ColorEnv<'a>,
     pub quiet: bool,
     pub verbose: u8,
@@ -38,6 +40,8 @@ pub struct Reporter<W> {
     pipe: bool,
     progress: bool,
     color: bool,
+    palette: Option<Palette>,
+    truecolor: bool,
 }
 
 impl<W: Write> Reporter<W> {
@@ -53,9 +57,12 @@ impl<W: Write> Reporter<W> {
                 && allow_input,
             pipe: !options.stdin_terminal && allow_input,
             progress: options.stderr_terminal && !options.ci && !options.quiet,
-            color: options
-                .color
-                .enabled(options.color_env, options.stderr_terminal),
+            palette: options.palette,
+            truecolor: options.truecolor,
+            color: (options.palette.is_none() || (!options.json && !options.mcp))
+                && options
+                    .color
+                    .enabled(options.color_env, options.stderr_terminal),
             sensitive: options
                 .sensitive
                 .iter()
@@ -96,7 +103,15 @@ impl<W: Write> Reporter<W> {
                 Level::Info => "info",
                 Level::Debug => "debug",
             };
-            if self.color {
+            if let Some(palette) = self.palette.filter(|_| self.color) {
+                let role = match level {
+                    Level::Error => Role::Error,
+                    Level::Warn => Role::Warning,
+                    Level::Info | Level::Debug => Role::Info,
+                };
+                let label = palette.style(role, label, self.truecolor);
+                self.write(&format!("{label}: {message}\n"))?;
+            } else if self.color {
                 self.write(&format!("\x1b[1m{label}\x1b[0m: {message}\n"))?;
             } else {
                 self.write(&format!("{label}: {message}\n"))?;

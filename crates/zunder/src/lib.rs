@@ -3,7 +3,8 @@
 use std::{collections::HashSet, ffi::OsString, io::Write, process::ExitCode};
 
 use clap::{Arg, ArgGroup, ArgMatches, Command, Id, Subcommand};
-use zunder_term::{CheckedWriter, Stream};
+use zunder_term::CheckedWriter;
+pub use zunder_term::{BrandColor, Palette, Role, Stream};
 
 /// Completed results go to stdout. Errors and handled aborts go to stderr.
 /// Payloads are written verbatim, including any final newline.
@@ -33,6 +34,8 @@ impl Outcome {
 mod globals;
 mod scope;
 pub use globals::Globals;
+#[cfg(feature = "process")]
+pub use zunder_process as process;
 #[cfg(feature = "update")]
 pub use zunder_update as update;
 
@@ -49,6 +52,7 @@ type BuiltinHandler<'a> = Box<dyn FnOnce(&Command, &Globals) -> Outcome + 'a>;
 /// A single invocation of a tool with clap-derived subcommands.
 pub struct App<'a, C> {
     command: Command,
+    terminal: globals::Terminal,
     short_version: bool,
     bare: Option<Box<dyn FnOnce() -> Outcome + 'a>>,
     formats: Vec<(&'static str, &'static str)>,
@@ -65,11 +69,18 @@ impl<'a, C: Subcommand> App<'a, C> {
         Self {
             command: C::augment_subcommands(Command::new(name)).version(version),
             handler: Box::new(handler),
+            terminal: globals::Terminal::default(),
             builtins: Vec::new(),
             formats: Vec::new(),
             short_version: false,
             bare: None,
         }
+    }
+
+    /// Use the consumer’s generated palette for human output.
+    pub fn palette(mut self, palette: Palette) -> Self {
+        self.terminal.palette = Some(palette);
+        self
     }
 
     /// Allow an extra format on a canonical command path, such as `repo list`.
@@ -106,17 +117,23 @@ impl<'a, C: Subcommand> App<'a, C> {
         self
     }
 
-    pub fn run(self) -> ExitCode {
+    pub fn run(mut self) -> ExitCode {
+        use std::io::IsTerminal;
+        if self.terminal.palette.is_some() {
+            self.terminal.stdout = std::io::stdout().is_terminal();
+            self.terminal.stderr = std::io::stderr().is_terminal();
+        }
         self.run_from(std::env::args_os(), std::io::stdout(), std::io::stderr())
     }
 
-    /// Parse OS arguments including argv[0] and send output to the supplied streams.
+    /// Parse OS arguments including argv[0]. Treat supplied writers as redirected.
     pub fn run_from(
         mut self,
         args: impl IntoIterator<Item = impl Into<OsString>>,
         stdout: impl Write,
         stderr: impl Write,
     ) -> ExitCode {
+        self.terminal.detect();
         let mut tool = self.command;
         if self.short_version {
             tool = tool.propagate_version(true);
@@ -133,8 +150,19 @@ impl<'a, C: Subcommand> App<'a, C> {
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
         let bare = self.bare.filter(|_| args.len() == 1);
         self.command = self.command.subcommand_required(bare.is_none());
+        if let Some(palette) = self.terminal.palette {
+            self.command = self.command.styles(self.terminal.styles(palette));
+        }
         self.command.build();
-        let args = scope::options(&self.command, &tool, args);
+        let (args, color) = scope::options(&self.command, &tool, args);
+        // clap’s ANSI view includes raw argument bytes alongside its own styles.
+        // Fall back to its plain view if an argument could introduce an escape.
+        let safe = self.terminal.palette.is_some()
+            && !args
+                .iter()
+                .any(|arg| arg.to_string_lossy().contains(['\x1b', '\u{9b}']));
+        let color_stdout = safe && self.terminal.enabled(color, Stream::Stdout);
+        let color_stderr = safe && self.terminal.enabled(color, Stream::Stderr);
         let outcome = self
             .command
             .try_get_matches_from_mut(args)
@@ -142,7 +170,8 @@ impl<'a, C: Subcommand> App<'a, C> {
                 if let Some(handler) = bare {
                     return Ok(handler());
                 }
-                let globals = Globals::resolve(&matches, &self.formats)?;
+                let globals = Globals::resolve(&matches, &self.formats, self.terminal)
+                    .map_err(|error| error.with_cmd(&self.command))?;
                 let selected = registered_subcommand(&matches).map(|(name, _)| name);
                 for (name, handler) in self.builtins {
                     if selected == Some(name) {
@@ -154,13 +183,23 @@ impl<'a, C: Subcommand> App<'a, C> {
             });
         outcome
             .unwrap_or_else(|error| {
-                if self.short_version && error.kind() == clap::error::ErrorKind::DisplayVersion {
-                    Outcome::Success(format!("{}\n", self.command.get_version().unwrap()))
-                } else if error.use_stderr() {
-                    Outcome::Error(error.to_string())
-                } else {
-                    Outcome::Success(error.to_string())
+                if error.kind() == clap::error::ErrorKind::DisplayVersion {
+                    return Outcome::Success(if self.short_version {
+                        format!("{}\n", self.command.get_version().unwrap())
+                    } else {
+                        error.to_string()
+                    });
                 }
+                let (colored, outcome): (_, fn(String) -> Outcome) = if error.use_stderr() {
+                    (color_stderr, Outcome::Error)
+                } else {
+                    (color_stdout, Outcome::Success)
+                };
+                outcome(if colored {
+                    error.render().ansi().to_string()
+                } else {
+                    error.to_string()
+                })
             })
             .render(stdout, stderr)
     }
