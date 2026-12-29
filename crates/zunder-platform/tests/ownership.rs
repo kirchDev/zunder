@@ -19,14 +19,20 @@ fn until(mut ready: impl FnMut() -> bool) {
 fn main() {
     let exe = env::current_exe().unwrap();
     let mut args = env::args_os().skip(1);
-    if let Some(role) = args
-        .next()
-        .filter(|arg| matches!(arg.to_str(), Some("leader" | "leaf" | "race")))
-    {
+    if let Some(role) = args.next().filter(|arg| {
+        matches!(
+            arg.to_str(),
+            Some("leader" | "leaf" | "race" | "leave" | "fail")
+        )
+    }) {
         let path = args.next().unwrap();
         let dir = Path::new(&path);
-        if role == "leader" {
+        if role == "leader" || role == "leave" {
             let mut leaf = Command::new(exe).arg("leaf").arg(dir).spawn().unwrap();
+            if role == "leave" {
+                until(|| dir.join("ready").exists());
+                std::process::exit(23);
+            }
             assert!(leaf.wait().unwrap().success());
         } else if role == "leaf" {
             let lock = File::create(dir.join("lock")).unwrap();
@@ -34,6 +40,8 @@ fn main() {
             fs::write(dir.join("ready"), []).unwrap();
             until(|| dir.join("finish").exists());
             fs::write(dir.join("done"), []).unwrap();
+        } else if role == "fail" {
+            std::process::exit(17);
         } else {
             fs::write(dir.join("exiting"), []).unwrap();
         }
@@ -63,6 +71,22 @@ fn main() {
     until(|| second.exited().unwrap());
     assert!(second.finish().unwrap().success());
     assert!(b.path().join("done").exists());
+
+    let mut failed = run("fail", a.path());
+    until(|| failed.exited().unwrap());
+    assert_eq!(failed.finish().unwrap().code(), Some(17));
+
+    let c = tempfile::tempdir().unwrap();
+    let mut departed = run("leave", c.path());
+    until(|| departed.exited().unwrap());
+    let remaining = probe(c.path());
+    assert!(matches!(
+        remaining.try_lock(),
+        Err(TryLockError::WouldBlock)
+    ));
+    assert_eq!(departed.finish().unwrap().code(), Some(23));
+    until(|| remaining.try_lock().is_ok());
+    assert!(!c.path().join("done").exists());
 
     assert!(OwnedChild::spawn(&mut Command::new(a.path().join("missing"))).is_err());
     for _ in 0..10 {
