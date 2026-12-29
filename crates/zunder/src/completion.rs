@@ -59,7 +59,18 @@ pub fn script(name: &str, shell: &str) -> Outcome {
     done
     COMPREPLY=()
     while IFS= read -r reply || [[ -n $reply ]]; do
-        [[ $reply == "$trim"* ]] && COMPREPLY+=("${{reply#"$trim"}}")
+        [[ $reply == "$trim"* ]] || continue
+        reply=${{reply#"$trim"}}
+        # Readline keeps an opening quote and supplies its closing mate.
+        case $raw in
+            \'*) reply=${{reply//\'/\'\\\'\'}} ;;
+            \"*) reply=${{reply//\\/\\\\}}
+                 reply=${{reply//\"/\\\"}}
+                 reply=${{reply//\$/\\\$}}
+                 reply=${{reply//\`/\\\`}} ;;
+            *) printf -v reply '%q' "$reply" ;;
+        esac
+        COMPREPLY+=("$reply")
     done < <(_CLAP_COMPLETE_INDEX=$index _CLAP_IFS=$'\n' {var}=bash "{name}" -- "${{words[@]}}")
 }}
 complete -F _clap_complete_{function} {name}
@@ -72,12 +83,21 @@ complete -F _clap_complete_{function} {name}
         return Outcome::Success(format!(
             r#"Register-ArgumentCompleter -Native -CommandName {name} -ScriptBlock {{
     param($wordToComplete, $commandAst, $cursorPosition)
-    $words = @($commandAst.CommandElements | Where-Object {{ $_.Extent.StartOffset -lt $cursorPosition }} | ForEach-Object {{ $_.Extent.Text }})
+    $words = @($commandAst.CommandElements | Where-Object {{ $_.Extent.StartOffset -lt $cursorPosition }} | ForEach-Object {{
+        if ($_ -is [System.Management.Automation.Language.StringConstantExpressionAst]) {{ $_.Value }}
+        else {{ $_.Extent.Text }}
+    }})
     if (!$wordToComplete) {{ $words += '' }}
     $previous = $env:{var}
     try {{
         $env:{var} = 'powershell'
-        & {name} -- @words
+        & {name} -- @words | ForEach-Object {{
+            if ($_ -cmatch '^[-a-zA-Z0-9_./:=+]+$') {{
+                $_
+            }} else {{
+                "'" + [System.Management.Automation.Language.CodeGeneration]::EscapeSingleQuotedStringContent($_) + "'"
+            }}
+        }}
     }} finally {{
         $env:{var} = $previous
     }}

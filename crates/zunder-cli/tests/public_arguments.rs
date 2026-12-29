@@ -15,6 +15,8 @@ enum Tool {
         mode: Option<String>,
         #[arg(long, value_parser = ["two words"])]
         caption: Option<String>,
+        #[arg(long, value_parser = [r#"O'Brien "$HOME" \file"#])]
+        note: Option<String>,
         #[arg(value_parser = ["display", "other"])]
         value: Option<String>,
         #[command(subcommand)]
@@ -106,9 +108,26 @@ fn public_clusters_preserve_literal_argv() {
 
 #[test]
 fn public_candidates() {
+    // Forward completion requests to the same App without running a consumer binary.
+    if let Ok(args) = env::var("DEMO_ARGS") {
+        use std::io::Write;
+        let mut out = vec![];
+        assert_eq!(
+            app().run_from(
+                std::iter::once("demo").chain(args.split('\x1f')),
+                &mut out,
+                Vec::new()
+            ),
+            ExitCode::SUCCESS
+        );
+        std::io::stderr().write_all(&out).unwrap();
+        return;
+    }
     if env::var_os("DEMO_COMPLETE").is_some() {
         let mut failures = vec![];
         for (path, expected) in [
+            ("item --caption t", "two words"),
+            ("item --caption=t", "--caption=two words"),
             ("hidden s", ""),
             ("hidden --level s", ""),
             ("hidden --level=s", ""),
@@ -175,20 +194,6 @@ fn public_candidates() {
 #[cfg(target_os = "linux")]
 fn interactive_bash() {
     use std::{io::Write, process::Stdio};
-    // Forward completion requests to the same App without running a consumer binary.
-    if let Ok(args) = env::var("DEMO_ARGS") {
-        let mut out = vec![];
-        assert_eq!(
-            app().run_from(
-                std::iter::once("demo").chain(args.split('\x1f')),
-                &mut out,
-                Vec::new()
-            ),
-            ExitCode::SUCCESS
-        );
-        std::io::stderr().write_all(&out).unwrap();
-        return;
-    }
     let tmp = tempfile::tempdir().unwrap();
     let mut script = vec![];
     assert_eq!(
@@ -212,7 +217,7 @@ fn interactive_bash() {
 demo() {
     if [[ $DEMO_COMPLETE == bash ]]; then
         local IFS=$'\037'
-        DEMO_ARGS="$*" "$TEST" --exact interactive_bash 2>&1 >/dev/null
+        DEMO_ARGS="$*" "$TEST" --exact public_candidates 2>&1 >/dev/null
     else
         printf '<%s>' "$@"
         echo
@@ -232,9 +237,17 @@ demo item --act=p<TAB>
 demo item --mode=p<TAB>
 demo item --action='p<TAB>
 demo item --action=show -vR --ch<TAB>
+demo item --caption t<TAB>
+demo item --caption=t<TAB>
+demo item --caption "two w<TAB>
+demo item --caption 'two w<TAB>
+demo item --caption="two w<TAB>
 demo item --caption='two w<TAB>
 demo item --caption="two words" --mode=p<TAB>
 demo item --mode= d<TAB>
+demo item --note O<TAB>
+demo item --note="O<TAB>
+demo item --note='O<TAB>
 [[ $breaks == "$COMP_WORDBREAKS" ]]
 exit $?
 "#
@@ -266,10 +279,91 @@ exit $?
             "<item><--mode=print>",
             "<item><--action=print>",
             "<item><--action=show><-vR><--child>",
+            "<item><--caption><two words>",
+            "<item><--caption=two words>",
+            "<item><--caption><two words>",
+            "<item><--caption><two words>",
+            "<item><--caption=two words>",
             "<item><--caption=two words>",
             "<item><--caption=two words><--mode=print>",
             "<item><--mode=><display>",
+            r#"<item><--note><O'Brien "$HOME" \file>"#,
+            r#"<item><--note=O'Brien "$HOME" \file>"#,
+            r#"<item><--note=O'Brien "$HOME" \file>"#,
         ],
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn powershell_replacements() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let demo = tmp.path().join("demo");
+    fs::write(
+        &demo,
+        r#"#!/bin/bash
+[[ $DEMO_COMPLETE == powershell ]] || exit 1
+IFS=$'\037'
+DEMO_ARGS="$*" exec "$TEST" --exact public_candidates 2>&1 >/dev/null
+"#,
+    )
+    .unwrap();
+    fs::set_permissions(demo, fs::Permissions::from_mode(0o700)).unwrap();
+    let mut script = vec![];
+    assert_eq!(
+        app().run_from(
+            ["demo", "completion", "powershell"],
+            &mut script,
+            Vec::new()
+        ),
+        ExitCode::SUCCESS
+    );
+    script.extend_from_slice(
+        br#"
+$ErrorActionPreference = 'Stop'
+foreach ($case in @(
+    @('caption', 't', 'two words'),
+    @('caption', "'two w", 'two words'),
+    @('caption', '"two w', 'two words'),
+    @('note', 'O', 'O''Brien "$HOME" \file')
+)) {
+    $option, $prefix, $value = $case
+    foreach ($separator in @(' ', '=')) {
+        $line = "demo item --$option$separator$prefix"
+        $result = [System.Management.Automation.CommandCompletion]::CompleteInput($line, $line.Length, $null)
+        if ($result.CompletionMatches.Count -ne 1) { throw $line }
+        $after = $line.Remove($result.ReplacementIndex, $result.ReplacementLength).Insert(
+            $result.ReplacementIndex, $result.CompletionMatches[0].CompletionText)
+        $tokens = $errors = $null
+        $ast = [System.Management.Automation.Language.Parser]::ParseInput($after, [ref]$tokens, [ref]$errors)
+        $argv = $ast.EndBlock.Statements[0].PipelineElements[0].CommandElements.Value
+        $expected = if ($separator -eq '=') { "demo|item|--$option=$value" } else { "demo|item|--$option|$value" }
+        if ($errors.Count -or ($argv -join '|') -cne $expected -or $env:DEMO_COMPLETE) { throw $after }
+    }
+}
+"#,
+    );
+    fs::write(tmp.path().join("probe.ps1"), script).unwrap();
+    let path = env::var_os("PATH").unwrap_or_default();
+    let paths = std::iter::once(tmp.path().to_owned()).chain(env::split_paths(&path));
+    let output = Command::new("pwsh")
+        .args(["-NoProfile", "-NonInteractive", "-File", "probe.ps1"])
+        .env_clear()
+        .env("HOME", tmp.path())
+        .env("PATH", env::join_paths(paths).unwrap())
+        .env("TEST", env::current_exe().unwrap())
+        .current_dir(tmp.path())
+        .output();
+    if matches!(&output, Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return;
+    }
+    let output = output.unwrap();
+    assert!(
+        output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
