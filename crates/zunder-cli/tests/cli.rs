@@ -403,10 +403,10 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "fbabaf2822e30721a45b749665704c740cd72ee6");
+    assert_eq!(meta["revision"], "999de138b28d05405abd7ac249452b237b5c02a3");
     assert_eq!(
         meta["scaffold"],
-        "782816be68f5631dadcba73b106bc012aa6ede343a6fd3e14a05e2c8c4c5627c"
+        "35f1b8840f277bdbd5b2e5a3000dcc97fd82b7b92dfd98d92d1e6ecd627746d5"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
@@ -1151,6 +1151,27 @@ fn rust_policy_adopts_an_absent_floor_but_protects_a_deletion() {
     let deleted = snapshot(&path);
     assert!(run(&path, &["sync"], 1).contains("conflict Cargo.toml#package.rust-version"));
     assert_eq!(snapshot(&path), deleted);
+}
+
+#[test]
+fn sync_protects_the_site_preset_and_leaves_tool_inputs_alone() {
+    let tmp = tempdir().unwrap();
+    let path = tmp.path().join("demo");
+    run(&path, &["new"], 0);
+    let site = path.join(".zunder/site");
+    let package: serde_json::Value =
+        serde_json::from_slice(&fs::read(site.join("package.json")).unwrap()).unwrap();
+    assert_eq!(package["dependencies"]["@kirchdev/duxt"], "0.28.0");
+    let config = path.join("site.json");
+    fs::write(&config, "owner input").unwrap();
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    fs::write(site.join("package.json"), "local edit").unwrap();
+    assert!(run(&path, &["sync"], 1).contains(".zunder/site/package.json"));
+    assert_eq!(
+        fs::read_to_string(site.join("package.json")).unwrap(),
+        "local edit"
+    );
+    assert_eq!(fs::read_to_string(config).unwrap(), "owner input");
 }
 
 #[test]

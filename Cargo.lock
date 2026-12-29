@@ -1623,12 +1623,14 @@ name = "zunder-cli"
 version = "0.0.0"
 dependencies = [
  "clap",
+ "flate2",
  "minisign",
  "minisign-verify",
  "rustix",
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tempfile",
  "toml",
  "zunder",

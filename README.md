@@ -55,7 +55,7 @@ The facade handles command registration, global flags and dispatch. For the rema
 - **🔌 MCP built in** — the protocol layer, scheduler, limits and cancellation, with each tool selecting its own MCP tools.
 - **🔄 Verified self-update** — install detection, signed downloads and a daily update notice.
 - **📦 Packaging generated** — npm launcher, `install.sh`, Homebrew formula, cargo-binstall metadata and a GitHub Action from one product descriptor.
-- **🛠️ A developer CLI** — `zunder new`, `sync` and `status` create and keep tool repositories in step. `pack` is planned.
+- **🛠️ A developer CLI** — `zunder new`, `sync` and `status` create and keep tool repositories in step. `zunder pack` [stages a signed release locally](docs/1.concepts/1.architecture.md#stage-a-signed-release).
 
 ## 📚 Documentation
 

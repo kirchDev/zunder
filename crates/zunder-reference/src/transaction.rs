@@ -85,6 +85,13 @@ fn valid(entry: &Entry) -> bool {
                 | ".github/workflows/promotion-pr.yml"
                 | ".github/dependabot.yml"
                 | "src/brand.rs"
+                | ".zunder/site/app/app.config.ts"
+                | ".zunder/site/duxt.build.ts"
+                | ".zunder/site/nuxt.config.ts"
+                | ".zunder/site/package.json"
+                | ".zunder/site/pnpm-lock.yaml"
+                | ".zunder/site/pnpm-workspace.yaml"
+                | ".zunder/site/.gitignore"
                 | STATE
         ))
         && entry
