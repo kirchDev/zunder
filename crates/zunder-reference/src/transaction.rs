@@ -1,4 +1,4 @@
-use crate::plan::{self, Entry, Image, STATE};
+use crate::writer::{self as plan, Entry, Image, STATE};
 use std::{
     fs::{self, File},
     io::{self, Error, Write},
@@ -69,25 +69,31 @@ fn finish(root: &Path) -> io::Result<()> {
 }
 
 fn valid(entry: &Entry) -> bool {
-    (matches!(
-        entry.path.as_str(),
-        "Cargo.toml"
-            | "rust-toolchain.toml"
-            | "deny.toml"
-            | "src/release.rs"
-            | crate::brand::OUTPUT
-            | "install.sh"
-            | "release.pub"
-            | "scripts/check.sh"
-            | ".github/workflows/ci.yml"
-            | ".github/workflows/release.yml"
-            | ".github/workflows/codeql.yml"
-            | ".github/workflows/promotion-pr.yml"
-            | ".github/dependabot.yml"
-            | STATE
-    ) || crate::scaffold::SITE
-        .iter()
-        .any(|(path, _)| *path == entry.path))
+    (crate::managed_path(&entry.path)
+        || matches!(
+            entry.path.as_str(),
+            "Cargo.toml"
+                | "rust-toolchain.toml"
+                | "deny.toml"
+                | "src/release.rs"
+                | "install.sh"
+                | "release.pub"
+                | "scripts/check.sh"
+                | ".github/workflows/ci.yml"
+                | ".github/workflows/release.yml"
+                | ".github/workflows/codeql.yml"
+                | ".github/workflows/promotion-pr.yml"
+                | ".github/dependabot.yml"
+                | "src/brand.rs"
+                | ".zunder/site/app/app.config.ts"
+                | ".zunder/site/duxt.build.ts"
+                | ".zunder/site/nuxt.config.ts"
+                | ".zunder/site/package.json"
+                | ".zunder/site/pnpm-lock.yaml"
+                | ".zunder/site/pnpm-workspace.yaml"
+                | ".zunder/site/.gitignore"
+                | STATE
+        ))
         && entry
             .before
             .iter()
@@ -129,7 +135,11 @@ pub fn recover(root: &Path) -> io::Result<()> {
     finish(root)
 }
 
-pub fn apply(root: &Path, entries: &[Entry]) -> io::Result<()> {
+pub fn apply(
+    root: &Path,
+    entries: &[Entry],
+    before_replace: fn(&str) -> io::Result<()>,
+) -> io::Result<()> {
     if entries.iter().all(|e| e.before == e.after) {
         return Ok(());
     }
@@ -143,9 +153,6 @@ pub fn apply(root: &Path, entries: &[Entry]) -> io::Result<()> {
                 entry.path
             )));
         }
-        if entry.path == "Cargo.toml" {
-            crate::product::Product::parse(&entry.after.as_ref().unwrap().text)?;
-        }
     }
 
     // One private, durable file stages both sides, including the state entry.
@@ -157,8 +164,7 @@ pub fn apply(root: &Path, entries: &[Entry]) -> io::Result<()> {
     sync_dir(root)?;
     let result = (|| -> io::Result<()> {
         for entry in entries {
-            #[cfg(all(test, unix))]
-            crate::recovery_tests::before_replace(&entry.path)?;
+            before_replace(&entry.path)?;
             if entry.path == STATE {
                 for previous in &entries[..entries.len() - 1] {
                     if plan::read(root, &previous.path)? != previous.after {
@@ -176,7 +182,6 @@ pub fn apply(root: &Path, entries: &[Entry]) -> io::Result<()> {
         recover(root)?;
         return Err(error);
     }
-    #[cfg(all(test, unix))]
-    crate::recovery_tests::before_replace("commit")?;
+    before_replace("commit")?;
     finish(root)
 }

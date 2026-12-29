@@ -1,7 +1,7 @@
 mod action;
 mod formula;
 mod npm;
-use crate::{destination, plan, transaction};
+use crate::{destination, plan, transaction, writer};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -120,7 +120,7 @@ impl Stage<'_> {
 
 impl Pack {
     pub fn stage(&self) -> io::Result<()> {
-        let _lock = destination::existing(&self.project, true)?;
+        let _lock = writer::existing(&self.project, true)?;
         if transaction::pending(&self.project)? {
             return Err(Error::other("pending project recovery"));
         }

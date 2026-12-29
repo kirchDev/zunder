@@ -129,11 +129,11 @@ impl Globals {
         }
     }
 
-    pub(crate) fn resolve(
-        matches: &ArgMatches,
+    pub(crate) fn validate<'a>(
+        matches: &'a ArgMatches,
         extra: &[(&str, &str)],
-        terminal: Terminal,
-    ) -> Result<Self, clap::Error> {
+        placeholders: &[(usize, clap::Id, String)],
+    ) -> Result<(&'a ArgMatches, String), clap::Error> {
         let mut level = matches;
         let mut path = Vec::new();
         while let Some((name, child)) = crate::registered_subcommand(level) {
@@ -160,7 +160,11 @@ impl Globals {
             json: zunder_output::Json::New,
         };
         let format = output
-            .format(matches)
+            .example_format(matches, |id, value| {
+                placeholders
+                    .iter()
+                    .any(|(_, arg, token)| arg == id && token == value)
+            })
             .map_err(|error| {
                 clap::Error::raw(
                     clap::error::ErrorKind::InvalidValue,
@@ -168,6 +172,15 @@ impl Globals {
                 )
             })?
             .into();
+        Ok((level, format))
+    }
+
+    pub(crate) fn resolve(
+        matches: &ArgMatches,
+        extra: &[(&str, &str)],
+        terminal: Terminal,
+    ) -> Result<Self, clap::Error> {
+        let (level, format) = Self::validate(matches, extra, &[])?;
         Ok(Self {
             terminal,
             format,
@@ -175,8 +188,8 @@ impl Globals {
                 .get_one::<ColorChoice>("zunder.color")
                 .copied()
                 .unwrap_or(ColorChoice::Auto),
-            quiet,
-            verbose,
+            quiet: level.get_count("zunder.quiet") > 0,
+            verbose: level.get_count("zunder.verbose"),
             no_input: level.get_count("zunder.no-input") > 0,
         })
     }

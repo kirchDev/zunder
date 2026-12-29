@@ -47,3 +47,5 @@ mod release;
 pub use release::Release;
 mod skill;
 pub use skill::{SkillDrift, check_skill};
+/// Check handwritten Markdown against the configured app alongside skill drift.
+pub use zunder_reference::validate as check_examples;
