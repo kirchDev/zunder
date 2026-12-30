@@ -1,3 +1,7 @@
+# 0.1.2 (2026-12-30)
+
+Test direct upgrades from the v0.1.0 scaffold and document how to check 0.x migration steps.
+
 # 0.1.1 (2026-12-29)
 
 ## Bug fixes
