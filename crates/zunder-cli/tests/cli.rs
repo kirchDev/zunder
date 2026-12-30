@@ -1325,3 +1325,58 @@ fn completion_placeholder_uses_the_displayed_name() {
     assert!(!examples[0].matches("demo", &["completion".into(), "bash".into()]));
     assert!(check("`demo completion <SHELL>`").is_err());
 }
+
+#[test]
+fn sync_from_first_release_preserves_conflicts_and_converges() {
+    use zunder_reference::writer::checksum;
+    let tmp = tempdir().unwrap();
+    let archive = include_bytes!("fixtures/demo-0.1.0.tar.gz");
+    tar::Archive::new(flate2::read::GzDecoder::new(&archive[..]))
+        .unpack(tmp.path())
+        .unwrap();
+    let path = tmp.path().join("demo");
+    let file = ".zunder/site/pnpm-workspace.yaml";
+    let managed = path.join(file);
+    let state = || -> serde_json::Value {
+        serde_json::from_slice(&fs::read(path.join(".zunder/state.json")).unwrap()).unwrap()
+    };
+    let old = state();
+    let original = fs::read(&managed).unwrap();
+    assert_eq!(old["generator"], "0.1.0");
+    assert_eq!(
+        old["checksums"][file],
+        checksum(std::str::from_utf8(&original).unwrap())
+    );
+    fs::write(&managed, "nodeLinker: hoisted\n").unwrap();
+    let edited = snapshot(&path);
+    for _ in 0..2 {
+        assert!(run(&path, &["sync"], 1).contains(&format!("conflict {file}")));
+        assert_eq!(snapshot(&path), edited);
+    }
+    fs::write(&managed, original).unwrap();
+    assert!(run(&path, &["sync"], 0).contains(&format!("change {file}")));
+    let expected = tmp.path().join("current/demo");
+    fs::create_dir(expected.parent().unwrap()).unwrap();
+    run(&expected, &["new"], 0);
+    let current = state();
+    assert_ne!(old["revision"], current["revision"]);
+    assert_eq!(current["generator"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        current,
+        serde_json::from_slice::<serde_json::Value>(
+            &fs::read(expected.join(".zunder/state.json")).unwrap()
+        )
+        .unwrap()
+    );
+    for name in [file, ".zunder/site/pnpm-lock.yaml"] {
+        let bytes = fs::read(path.join(name)).unwrap();
+        assert_eq!(bytes, fs::read(expected.join(name)).unwrap());
+        assert_eq!(
+            current["checksums"][name],
+            checksum(std::str::from_utf8(&bytes).unwrap())
+        );
+    }
+    let upgraded = snapshot(&path);
+    assert!(run(&path, &["sync"], 0).contains("current"));
+    assert_eq!(snapshot(&path), upgraded);
+}
