@@ -48,6 +48,7 @@ function include(name: string) {
   }
 }
 include('zunder');
+include('zunder-mcp');
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'zunder-package-')));
 try {
@@ -75,7 +76,8 @@ try {
     patches.push(`${name} = { path = "../target/package/${dir}" }`);
   }
   const facade = candidates.get('zunder');
-  assert(facade);
+  const mcp = candidates.get('zunder-mcp');
+  assert(facade && mcp);
   const features = Object.keys(facade.features).map((name) => `zunder/${name}`);
   copyFileSync(
     join(target, 'package', `zunder-${facade.version}`, 'examples', 'demo.rs'),
@@ -97,8 +99,26 @@ full = ${JSON.stringify(features)}
 clap = { version = "4.6", features = ["derive"] }
 zunder = "=${facade.version}"
 
+[dev-dependencies]
+serde_json = "1"
+zunder-mcp = "=${mcp.version}"
+
 [patch.crates-io]
 ${patches.join('\n')}
+`
+  );
+  mkdirSync(join(demo, 'tests'));
+  writeFileSync(
+    join(demo, 'tests', 'mcp.rs'),
+    `#[test]
+fn ping() {
+    let server = zunder_mcp::Server { name: "demo", version: "1", tools: &[] };
+    let mut reply = Vec::new();
+    server.serve(&br#"{"jsonrpc":"2.0","id":1,"method":"ping"}
+"#[..], &mut reply).unwrap();
+    let response: serde_json::Value = serde_json::from_slice(&reply).unwrap();
+    assert_eq!(response, serde_json::json!({"jsonrpc":"2.0","id":1,"result":{}}));
+}
 `
   );
   const resolved = packages(demo, '--offline', '--all-features');
@@ -110,6 +130,10 @@ ${patches.join('\n')}
       join(target, 'package', `${name}-${version}`, 'Cargo.toml')
     ]);
   }
+  execFileSync('cargo', ['test', '--frozen', '--test', 'mcp'], {
+    cwd: demo,
+    stdio: 'inherit'
+  });
   for (const flags of [[], ['--all-features']]) {
     const output = execFileSync(
       'cargo',

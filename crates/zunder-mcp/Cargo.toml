@@ -4,7 +4,9 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT"
-publish = false
+description = "Serve CLI commands as MCP tools over standard input and output"
+repository = "https://github.com/kirchDev/zunder"
+publish = ["crates-io"]
 
 [dependencies]
 zunder-platform = { version = "0.1.0", path = "../zunder-platform" }
