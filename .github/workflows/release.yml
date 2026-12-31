@@ -21,3 +21,13 @@ jobs:
       environment: release
     secrets:
       RELEASE_APP_PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+
+  crates:
+    needs: release
+    if: needs.release.outputs.release-created == 'true'
+    permissions:
+      contents: read
+      id-token: write
+    uses: kirchDev/workflows/.github/workflows/_publish-crates.yml@52fde91d0c969b63e54bd75b64e80ffad4f8c554 # workflows PR 177
+    with:
+      tag-name: ${{ needs.release.outputs.tag-name }}

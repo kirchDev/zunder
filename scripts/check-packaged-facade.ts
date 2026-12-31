@@ -48,6 +48,7 @@ function include(name: string) {
   }
 }
 include('zunder');
+include('zunder-mcp');
 
 const root = realpathSync(mkdtempSync(join(tmpdir(), 'zunder-package-')));
 try {
@@ -96,6 +97,7 @@ full = ${JSON.stringify(features)}
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
 zunder = "=${facade.version}"
+zunder-mcp = "=${candidates.get('zunder-mcp')?.version}"
 
 [patch.crates-io]
 ${patches.join('\n')}
