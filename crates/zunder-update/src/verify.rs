@@ -27,6 +27,46 @@ impl Verified {
     }
 }
 
+/// A bad signature and an authentic asset from another release are distinct
+/// failures for clients that report the verification steps individually.
+#[derive(Debug, PartialEq, Eq)]
+pub enum AssetError {
+    Checksum,
+    Signature,
+    OtherRelease(String),
+}
+
+/// Verify a detached minisign signature against the tool's pinned key and
+/// bind the bytes to the expected binary, release tag and filename. Return
+/// the computed SHA-256 for clients that check the manifest afterwards.
+/// Supplying a manifest digest checks it first. This does not verify the
+/// manifest itself or make the bytes safe to extract.
+pub fn verify_asset(
+    key: &PublicKey,
+    bin: &str,
+    tag: &str,
+    file: &str,
+    bytes: &[u8],
+    signature: &[u8],
+    expected_digest: Option<&str>,
+) -> Result<String, AssetError> {
+    let hash = digest(bytes);
+    if expected_digest.is_some_and(|expected| !hash.eq_ignore_ascii_case(expected)) {
+        return Err(AssetError::Checksum);
+    }
+    let sig = std::str::from_utf8(signature)
+        .ok()
+        .and_then(|s| Signature::decode(s).ok())
+        .ok_or(AssetError::Signature)?;
+    key.verify(bytes, &sig, false)
+        .map_err(|_| AssetError::Signature)?;
+    let comment = sig.trusted_comment();
+    if !comment_matches(comment, bin, tag, file, &hash) {
+        return Err(AssetError::OtherRelease(comment.to_owned()));
+    }
+    Ok(hash)
+}
+
 impl<T: Transport> Client<'_, T> {
     /// Supply the tool's pinned minisign public key, never one from the response.
     pub fn download(&mut self, version: &Version, key: &str) -> Result<Verified, Error> {
@@ -36,19 +76,11 @@ impl<T: Transport> Client<'_, T> {
         let name = format!("{}-{}.tar.gz", p.bin, p.target);
         let base = format!("https://github.com/{}/releases/download/{tag}", p.repo);
         let deadline = self.transport.now() + Duration::from_secs(120);
-        let mut signed = |file: &str, limit| {
+        let mut signed = |file: &str, limit| -> Result<_, Error> {
             let bytes = self.read(format!("{base}/{file}"), limit, deadline)?;
             let raw = self.read(format!("{base}/{file}.sig"), METADATA, deadline)?;
-            let sig = std::str::from_utf8(&raw)
-                .ok()
-                .and_then(|s| Signature::decode(s).ok())
-                .ok_or_else(|| Error::Signature(file.into()))?;
-            key.verify(&bytes, &sig, false)
+            let hash = verify_asset(&key, &p.bin, &tag, file, &bytes, &raw, None)
                 .map_err(|_| Error::Signature(file.into()))?;
-            let hash = digest(&bytes);
-            if !comment_matches(sig.trusted_comment(), &p.bin, &tag, file, &hash) {
-                return Err(Error::Signature(file.into()));
-            }
             Ok((bytes, hash))
         };
         let (sums, _) = signed(SUMS, METADATA)?;
