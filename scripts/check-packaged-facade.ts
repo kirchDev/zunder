@@ -98,10 +98,10 @@ full = ${JSON.stringify(features)}
 [dependencies]
 clap = { version = "4.6", features = ["derive"] }
 zunder = "=${facade.version}"
-zunder-mcp = "=${mcp.version}"
 
 [dev-dependencies]
 serde_json = "1"
+zunder-mcp = "=${mcp.version}"
 
 [patch.crates-io]
 ${patches.join('\n')}
