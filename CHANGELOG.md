@@ -1,3 +1,9 @@
+# 0.2.0 (2026-12-31)
+
+## Features
+
+- publish zunder and MCP with crates.io trusted publishing ([615ad3d](https://github.com/kirchdev/zunder/commit/615ad3d2e2f7765568b39842144fccf3f87cb07c))
+
 # 0.1.2 (2026-12-30)
 
 Test direct upgrades from the v0.1.0 scaffold and document how to check 0.x migration steps.
