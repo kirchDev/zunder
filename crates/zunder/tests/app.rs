@@ -1320,3 +1320,33 @@ fn inference_never_replays_a_tool_value_parser() {
     assert_eq!(out, "ok");
     assert_eq!(PARSES.load(Ordering::SeqCst), 1);
 }
+
+#[test]
+fn legacy_json_is_scoped_to_the_registered_command() {
+    use zunder::output::Schema;
+    for (args, expected) in [
+        (vec!["demo", "check", "--json"], Some(Schema::Legacy)),
+        (
+            vec!["demo", "--output-schema=v1", "check", "--json"],
+            Some(Schema::V1),
+        ),
+        (vec!["demo", "check", "--output-schema=legacy"], None),
+    ] {
+        let app = App::new("demo", "1", |_: Tool, globals| {
+            assert_eq!(globals.schema, expected);
+            Outcome::Success(String::new())
+        })
+        .legacy_json("check", Schema::Legacy);
+        assert_eq!(capture(app, &args).0, ExitCode::SUCCESS);
+    }
+    let app =
+        App::new("demo", "1", |_: Tool, _| unreachable!()).legacy_json("check", Schema::Legacy);
+    assert_eq!(
+        capture(
+            app,
+            &["demo", "read", "file", "--json", "--output-schema=legacy"]
+        )
+        .0,
+        ExitCode::from(2)
+    );
+}
