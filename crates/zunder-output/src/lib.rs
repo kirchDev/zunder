@@ -31,10 +31,11 @@ use clap::{Arg, ArgAction, ArgMatches, Command};
 use serde::Serialize;
 use serde_json::json;
 use std::io::Write;
-use zunder_diagnostic::{Diagnostic, Location};
+pub use zunder_diagnostic::Diagnostic;
+use zunder_diagnostic::Location;
 use zunder_term::CheckedWriter;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Schema {
     V1,
     Legacy,
@@ -216,9 +217,19 @@ impl Output<'_> {
         matches: &'a ArgMatches,
         symbolic: impl Fn(&str, &str) -> bool,
     ) -> Result<&'a str, Diagnostic> {
+        self.selection(matches, symbolic).map(|(format, _)| format)
+    }
+
+    /// Resolve format and JSON schema together, ignoring symbolic example values.
+    pub fn selection<'a>(
+        &'a self,
+        matches: &'a ArgMatches,
+        symbolic: impl Fn(&str, &str) -> bool,
+    ) -> Result<(&'a str, Option<Schema>), Diagnostic> {
         match self.resolve(matches, symbolic)? {
-            Selection::V1 => Ok("json"),
-            Selection::Tool(format) => Ok(format),
+            Selection::V1 => Ok(("json", Some(Schema::V1))),
+            Selection::Tool("json") => Ok(("json", Some(Schema::Legacy))),
+            Selection::Tool(format) => Ok((format, None)),
         }
     }
 
@@ -278,7 +289,8 @@ fn diagnostic(error: Diagnostic) -> serde_json::Value {
     object
 }
 
-fn envelope<T: Serialize>(
+/// Encode a completed result or diagnostic for a handler returning rendered output.
+pub fn envelope<T: Serialize>(
     command: &str,
     result: Result<T, Diagnostic>,
 ) -> Result<Vec<u8>, Diagnostic> {

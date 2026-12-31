@@ -1,5 +1,6 @@
 use clap::{Arg, ArgAction, ArgMatches, ColorChoice, Command, value_parser};
 use std::ffi::OsString;
+use zunder_output::Schema;
 use zunder_term::{ColorEnv, Palette, Role, Stream, sanitize};
 
 #[derive(Default)]
@@ -75,6 +76,8 @@ fn permission(choice: ColorChoice) -> zunder_term::ColorChoice {
 pub struct Globals {
     terminal: Terminal,
     pub format: String,
+    /// Effective JSON representation, absent for non-JSON formats.
+    pub schema: Option<Schema>,
     pub color: ColorChoice,
     pub quiet: bool,
     pub verbose: u8,
@@ -132,8 +135,9 @@ impl Globals {
     pub(crate) fn validate<'a>(
         matches: &'a ArgMatches,
         extra: &[(&str, &str)],
+        legacy: &[(&str, Schema)],
         placeholders: &[(usize, clap::Id, String)],
-    ) -> Result<(&'a ArgMatches, String), clap::Error> {
+    ) -> Result<(&'a ArgMatches, String, Option<Schema>), clap::Error> {
         let mut level = matches;
         let mut path = Vec::new();
         while let Some((name, child)) = crate::registered_subcommand(level) {
@@ -157,10 +161,16 @@ impl Globals {
         let output = zunder_output::Output::Formatted {
             default: "human",
             extra: &formats,
-            json: zunder_output::Json::New,
+            json: legacy
+                .iter()
+                .rev()
+                .find(|(name, _)| *name == path)
+                .map_or(zunder_output::Json::New, |&(_, default)| {
+                    zunder_output::Json::Legacy { default }
+                }),
         };
-        let format = output
-            .example_format(matches, |id, value| {
+        let (format, schema) = output
+            .selection(matches, |id, value| {
                 placeholders
                     .iter()
                     .any(|(_, arg, token)| arg == id && token == value)
@@ -170,20 +180,21 @@ impl Globals {
                     clap::error::ErrorKind::InvalidValue,
                     format!("output format: {}\n", error.message),
                 )
-            })?
-            .into();
-        Ok((level, format))
+            })?;
+        Ok((level, format.into(), schema))
     }
 
     pub(crate) fn resolve(
         matches: &ArgMatches,
         extra: &[(&str, &str)],
+        legacy: &[(&str, Schema)],
         terminal: Terminal,
     ) -> Result<Self, clap::Error> {
-        let (level, format) = Self::validate(matches, extra, &[])?;
+        let (level, format, schema) = Self::validate(matches, extra, legacy, &[])?;
         Ok(Self {
             terminal,
             format,
+            schema,
             color: level
                 .get_one::<ColorChoice>("zunder.color")
                 .copied()

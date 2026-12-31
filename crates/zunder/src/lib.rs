@@ -39,6 +39,7 @@ mod scope;
 pub use globals::Globals;
 pub use info::Info;
 pub use zunder_config as config;
+pub use zunder_output as output;
 #[cfg(feature = "process")]
 pub use zunder_process as process;
 #[cfg(feature = "update")]
@@ -68,6 +69,7 @@ pub struct App<'a, C> {
     terminal: globals::Terminal,
     short_version: bool,
     bare: Option<Box<dyn FnOnce() -> Outcome + 'a>>,
+    legacy: Vec<(&'static str, output::Schema)>,
     formats: Vec<(&'static str, &'static str)>,
     builtins: Vec<(&'static str, BuiltinHandler<'a>)>,
     handler: Handler<'a, C>,
@@ -85,6 +87,7 @@ impl<'a, C: Subcommand> App<'a, C> {
             terminal: globals::Terminal::default(),
             builtins: Vec::new(),
             formats: Vec::new(),
+            legacy: Vec::new(),
             #[cfg(feature = "completion")]
             completion: false,
             short_version: false,
@@ -108,6 +111,13 @@ impl<'a, C: Subcommand> App<'a, C> {
         {
             self.formats.push((command, format));
         }
+        self
+    }
+
+    /// Allow a previous JSON representation on this canonical command path.
+    /// The handler chooses its renderer using Globals::schema.
+    pub fn legacy_json(mut self, command: &'static str, default: output::Schema) -> Self {
+        self.legacy.push((command, default));
         self
     }
 
@@ -175,7 +185,7 @@ impl<'a, C: Subcommand> App<'a, C> {
         }
         let (args, _) = scope::options(&command, &tool, args.iter().map(OsString::from).collect());
         match command.try_get_matches_from(args) {
-            Ok(matches) => Globals::validate(&matches, &self.formats, placeholders)
+            Ok(matches) => Globals::validate(&matches, &self.formats, &self.legacy, placeholders)
                 .map(|_| ())
                 .map_err(|e| e.to_string()),
             Err(e) if !e.use_stderr() => Ok(()),
@@ -249,8 +259,9 @@ impl<'a, C: Subcommand> App<'a, C> {
                 if let Some(handler) = bare {
                     return Ok(handler().render(&mut stdout, &mut stderr));
                 }
-                let globals = Globals::resolve(&matches, &self.formats, self.terminal)
-                    .map_err(|error| error.with_cmd(&self.command))?;
+                let globals =
+                    Globals::resolve(&matches, &self.formats, &self.legacy, self.terminal)
+                        .map_err(|error| error.with_cmd(&self.command))?;
                 let selected = registered_subcommand(&matches).map(|(name, _)| name);
                 #[cfg(feature = "completion")]
                 if self.completion
