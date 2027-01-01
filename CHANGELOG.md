@@ -1,3 +1,9 @@
+# 0.3.1 (2027-01-01)
+
+## Bug fixes
+
+- **cli:** track the bundled runtime and check scaffold upgrades in CI ([656ac7e](https://github.com/kirchdev/zunder/commit/656ac7e311d514f2947c57006e91d270a8588b5d))
+
 # 0.3.0 (2026-12-31)
 
 ## Features
