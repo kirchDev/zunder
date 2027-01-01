@@ -1,3 +1,9 @@
+# 0.5.1 (2027-01-01)
+
+## Bug fixes
+
+- **mcp:** let started changes finish when the Windows server exits ([c1c06dd](https://github.com/kirchdev/zunder/commit/c1c06ddc2c5d87fed346fc6b300fc147df0669fa))
+
 # 0.5.0 (2027-01-01)
 
 ## Features
