@@ -165,3 +165,53 @@ impl Tool {
         Ok(args)
     }
 }
+
+/// A fixed re-execution route for input that cannot be represented by simple
+/// options, for example arrays and multiline proposals. The child must
+/// validate the input against the advertised schema before performing work.
+/// Both the registered name and the JSON object are single option values.
+pub struct JsonTool {
+    pub command: &'static [&'static str],
+    pub definition: Value,
+    pub effect: Effect,
+}
+
+impl JsonTool {
+    pub(crate) fn name(&self) -> &str {
+        self.definition["name"].as_str().unwrap_or_default()
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        let name = self.name();
+        !self.command.is_empty()
+            && self
+                .command
+                .iter()
+                .all(|word| !word.is_empty() && !word.starts_with('-') && !word.contains('\0'))
+            && !name.is_empty()
+            && name.len() <= 128
+            && name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            && self.definition["inputSchema"]["type"] == "object"
+            && self.definition["annotations"]["readOnlyHint"]
+                == !matches!(self.effect, Effect::Change { .. })
+    }
+
+    pub(crate) fn arguments(
+        &self,
+        values: &Map<String, Value>,
+    ) -> Result<Vec<String>, &'static str> {
+        let input = serde_json::to_string(values).map_err(|_| "Cannot encode arguments")?;
+        let mut args: Vec<_> = self
+            .command
+            .iter()
+            .copied()
+            .chain(["--format", "json", "--output-schema", "v1", "--no-input"])
+            .map(String::from)
+            .collect();
+        args.push(format!("--mcp-tool={}", self.name()));
+        args.push(format!("--mcp-input={input}"));
+        Ok(args)
+    }
+}

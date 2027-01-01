@@ -55,20 +55,24 @@ pub enum Builtin {
 
 type Handler<'a, C> = Box<dyn FnOnce(C, &Globals) -> Outcome + 'a>;
 type CustomHandler<'a> = Box<dyn FnOnce(&Command, &Globals) -> Outcome + 'a>;
+type BareHandler<'a> = Box<dyn FnOnce(&Globals) -> Outcome + 'a>;
 
 enum BuiltinHandler<'a> {
     Custom(CustomHandler<'a>),
     OfflineInfo(Info<'a>),
 }
 
-/// A single invocation of a tool with clap-derived subcommands.
+/// A single invocation of a tool with clap subcommands.
 pub struct App<'a, C> {
     command: Command,
     #[cfg(feature = "completion")]
     completion: bool,
     terminal: globals::Terminal,
     short_version: bool,
-    bare: Option<Box<dyn FnOnce() -> Outcome + 'a>>,
+    bare: Option<BareHandler<'a>>,
+    bare_flags: bool,
+    parse_error: Option<Box<dyn FnOnce(clap::Error) -> Outcome + 'a>>,
+    decode: fn(ArgMatches) -> Result<C, clap::Error>,
     legacy: Vec<(&'static str, output::Schema)>,
     formats: Vec<(&'static str, &'static str)>,
     builtins: Vec<(&'static str, BuiltinHandler<'a>)>,
@@ -81,8 +85,33 @@ impl<'a, C: Subcommand> App<'a, C> {
         version: &'static str,
         handler: impl FnOnce(C, &Globals) -> Outcome + 'a,
     ) -> Self {
+        Self::build(
+            C::augment_subcommands(Command::new(name)).version(version),
+            |mut matches| C::from_arg_matches_mut(&mut matches),
+            handler,
+        )
+    }
+}
+
+impl<'a> App<'a, ArgMatches> {
+    /// Adapt an existing clap builder tree. Leave the global flags to the framework.
+    pub fn from_command(
+        command: Command,
+        handler: impl FnOnce(ArgMatches, &Globals) -> Outcome + 'a,
+    ) -> Self {
+        Self::build(command, Ok, handler)
+    }
+}
+
+impl<'a, C> App<'a, C> {
+    fn build(
+        command: Command,
+        decode: fn(ArgMatches) -> Result<C, clap::Error>,
+        handler: impl FnOnce(C, &Globals) -> Outcome + 'a,
+    ) -> Self {
         Self {
-            command: C::augment_subcommands(Command::new(name)).version(version),
+            command,
+            decode,
             handler: Box::new(handler),
             terminal: globals::Terminal::default(),
             builtins: Vec::new(),
@@ -92,7 +121,21 @@ impl<'a, C: Subcommand> App<'a, C> {
             completion: false,
             short_version: false,
             bare: None,
+            bare_flags: false,
+            parse_error: None,
         }
+    }
+
+    /// Set the root help summary.
+    pub fn about(mut self, text: &'static str) -> Self {
+        self.command = self.command.about(text);
+        self
+    }
+
+    /// Render clap exits, including help and version, in an existing tool's format.
+    pub fn on_parse_error(mut self, handler: impl FnOnce(clap::Error) -> Outcome + 'a) -> Self {
+        self.parse_error = Some(Box::new(handler));
+        self
     }
 
     /// Use the consumer’s generated palette for human output.
@@ -156,13 +199,25 @@ impl<'a, C: Subcommand> App<'a, C> {
 
     /// Handle an invocation with just the program name.
     pub fn bare(mut self, handler: impl FnOnce() -> Outcome + 'a) -> Self {
-        self.bare = Some(Box::new(handler));
+        self.bare = Some(Box::new(|_| handler()));
+        self.bare_flags = false;
         self
+    }
+
+    /// Handle an invocation without a subcommand, including global output options.
+    pub fn bare_with_globals(mut self, handler: impl FnOnce(&Globals) -> Outcome + 'a) -> Self {
+        self.bare = Some(Box::new(handler));
+        self.bare_flags = true;
+        self
+    }
+
+    fn requires_command(&self, len: usize) -> bool {
+        self.bare.is_none() || (!self.bare_flags && len != 1)
     }
 
     /// Build the same validated clap tree as dispatch, without running any handler.
     pub fn command(&self) -> Result<Command, String> {
-        self.compose(true).map(|(command, _)| command)
+        self.compose(!self.bare_flags).map(|(command, _)| command)
     }
 
     /// Parse an invocation including argv[0], checking command-specific output
@@ -179,7 +234,7 @@ impl<'a, C: Subcommand> App<'a, C> {
         args: &[String],
         placeholders: &[(usize, Id, String)],
     ) -> Result<(), String> {
-        let (mut command, tool) = self.compose(self.bare.is_none() || args.len() != 1)?;
+        let (mut command, tool) = self.compose(self.requires_command(args.len()))?;
         if !placeholders.is_empty() {
             command = symbolic(command, 0, placeholders);
         }
@@ -196,6 +251,9 @@ impl<'a, C: Subcommand> App<'a, C> {
     fn compose(&self, required: bool) -> Result<(Command, Command), String> {
         let mut tool = self.command.clone();
         if self.short_version {
+            if tool.get_version().is_none() {
+                return Err("short version requires a command version".into());
+            }
             tool = tool.propagate_version(true);
         }
         let mut command = globals::install(
@@ -229,9 +287,8 @@ impl<'a, C: Subcommand> App<'a, C> {
     ) -> ExitCode {
         self.terminal.detect();
         let args: Vec<OsString> = args.into_iter().map(Into::into).collect();
-        let bare = self.bare.take().filter(|_| args.len() == 1);
         let tool;
-        (self.command, tool) = match self.compose(bare.is_none()) {
+        (self.command, tool) = match self.compose(self.requires_command(args.len())) {
             Ok(commands) => commands,
             Err(message) => {
                 return Outcome::Error(format!("error: {message}\n")).render(stdout, stderr);
@@ -255,13 +312,15 @@ impl<'a, C: Subcommand> App<'a, C> {
         let outcome = self
             .command
             .try_get_matches_from_mut(args)
-            .and_then(|mut matches| {
-                if let Some(handler) = bare {
-                    return Ok(handler().render(&mut stdout, &mut stderr));
-                }
+            .and_then(|matches| {
                 let globals =
                     Globals::resolve(&matches, &self.formats, &self.legacy, self.terminal)
                         .map_err(|error| error.with_cmd(&self.command))?;
+                if matches.subcommand().is_none()
+                    && let Some(handler) = self.bare
+                {
+                    return Ok(handler(&globals).render(&mut stdout, &mut stderr));
+                }
                 let selected = registered_subcommand(&matches).map(|(name, _)| name);
                 #[cfg(feature = "completion")]
                 if self.completion
@@ -285,10 +344,13 @@ impl<'a, C: Subcommand> App<'a, C> {
                         });
                     }
                 }
-                let command = C::from_arg_matches_mut(&mut matches)?;
+                let command = (self.decode)(matches)?;
                 Ok((self.handler)(command, &globals).render(&mut stdout, &mut stderr))
             });
         outcome.unwrap_or_else(|error| {
+            if let Some(handler) = self.parse_error {
+                return handler(error).render(stdout, stderr);
+            }
             let outcome = if error.kind() == clap::error::ErrorKind::DisplayVersion {
                 Outcome::Success(if self.short_version {
                     format!("{}\n", self.command.get_version().unwrap())
