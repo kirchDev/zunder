@@ -90,6 +90,14 @@ pub(crate) enum Report {
 }
 
 pub(crate) fn envelope(stdout: impl Read, code: i32) -> Option<Report> {
+    envelope_with_budget(stdout, code, crate::result::BUDGET)
+}
+
+pub(crate) fn envelope_with_budget(
+    stdout: impl Read,
+    code: i32,
+    mut remaining: usize,
+) -> Option<Report> {
     let mut reader = JsonStreamReader::new_custom(
         BufReader::new(stdout),
         ReaderSettings {
@@ -102,7 +110,6 @@ pub(crate) fn envelope(stdout: impl Read, code: i32) -> Option<Report> {
             ..Default::default()
         },
     );
-    let mut remaining = crate::result::BUDGET;
     let doc = read_value(&mut reader, &mut remaining, true)?;
     reader.consume_trailing_whitespace().ok()?;
     if doc.as_object()?.len() != 4 || !doc["command"].is_string() || doc["schemaVersion"] != 1 {

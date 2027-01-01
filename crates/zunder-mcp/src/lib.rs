@@ -45,17 +45,18 @@ mod result;
 mod scheduler;
 mod tool;
 use scheduler::{Call, Scheduler};
-pub use tool::{Effect, JsonTool, Kind, Param, Tool};
+pub use tool::{Arguments, ChildReport, CommandTool, Effect, JsonTool, Kind, Param, Tool};
 
 fn failure(text: &str) -> Value {
     json!({"isError":true,"content":[{"type":"text","text":text}]})
 }
 
 fn error(id: Option<&Value>, code: i32, text: &str) -> Value {
-    let mut reply = json!({"jsonrpc":"2.0","error":{"code":code,"message":text}});
+    let mut reply = json!({"jsonrpc":"2.0"});
     if let Some(id) = id {
         reply["id"] = id.clone();
     }
+    reply["error"] = json!({"code":code,"message":text});
     reply
 }
 
@@ -63,6 +64,10 @@ fn error(id: Option<&Value>, code: i32, text: &str) -> Value {
 pub struct Session<'a> {
     server: &'a Server<'a>,
     json_tools: Vec<JsonTool>,
+    commands: Vec<CommandTool<'a>>,
+    env: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)>,
+    compatible: bool,
+    progress: bool,
     strict: bool,
     private: bool,
     compact: bool,
@@ -75,6 +80,10 @@ impl Server<'_> {
         Session {
             server: self,
             json_tools: Vec::new(),
+            commands: Vec::new(),
+            env: Vec::new(),
+            compatible: false,
+            progress: false,
             strict: false,
             private: false,
             compact: false,
@@ -121,6 +130,36 @@ impl<'a> Session<'a> {
         self
     }
 
+    /// Register a fixed command with a consumer-specific argument grammar
+    /// and presentation for clients that predate the v1 envelope.
+    pub fn command_tool(mut self, tool: CommandTool<'a>) -> Self {
+        self.commands.push(tool);
+        self
+    }
+
+    /// Apply only this prepared command's environment overrides to children.
+    /// The program, stdin and argument vector remain owned by the session.
+    pub fn child_environment(mut self, prepared: &std::process::Command) -> Self {
+        self.env = prepared
+            .get_envs()
+            .map(|(key, value)| (key.to_owned(), value.map(ToOwned::to_owned)))
+            .collect();
+        self
+    }
+
+    /// Announce admission and dispatch to clients that supply a progress token.
+    pub fn progress(mut self) -> Self {
+        self.progress = true;
+        self
+    }
+
+    /// Accept repeated legacy handshakes and null optional legacy metadata
+    /// while still checking modern requests on the same connection.
+    pub fn legacy_clients(mut self) -> Self {
+        self.compatible = true;
+        self
+    }
+
     /// Validate the complete registry before starting any children.
     pub fn serve(&self, input: impl BufRead, out: impl Write + Send) -> io::Result<()> {
         let mut names: std::collections::HashSet<_> =
@@ -130,6 +169,14 @@ impl<'a> Session<'a> {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
                     "Invalid or duplicate JSON tool",
+                ));
+            }
+        }
+        for tool in &self.commands {
+            if !tool.valid() || !names.insert(tool.name()) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Invalid or duplicate command tool",
                 ));
             }
         }
@@ -184,10 +231,11 @@ impl<'a> Session<'a> {
     }
 
     fn info(&self) -> Value {
-        let mut info = json!({"name":self.server.name,"version":self.server.version});
+        let mut info = json!({"name":self.server.name});
         if !self.compact {
             info["title"] = json!(self.server.name);
         }
+        info["version"] = json!(self.server.version);
         info
     }
 
@@ -260,6 +308,11 @@ impl<'a> Session<'a> {
                 Ok(version) => version,
                 Err(reason) => return invalid(reason),
             }
+        } else if self.compatible {
+            match metadata::compatible_version(method, params, *initialized) {
+                Ok(version) => version,
+                Err(reason) => return invalid(reason),
+            }
         } else {
             let meta = &params["_meta"];
             let supplied = meta.get("io.modelcontextprotocol/protocolVersion");
@@ -282,6 +335,20 @@ impl<'a> Session<'a> {
             }
         };
         let modern = version.is_some();
+        let token = if self.progress {
+            let token = params["_meta"]
+                .get("progressToken")
+                .filter(|value| modern || !self.compatible || !value.is_null());
+            if token.is_some_and(|t| !(t.is_string() || t.is_i64() || t.is_u64())) {
+                return invalid("progressToken must be a string or integer");
+            }
+            token.cloned()
+        } else {
+            None
+        };
+        if let Some(error) = scheduler.conflict(id, token.as_ref()) {
+            return Some(error);
+        }
         if let Some(version) = version
             && version != MODERN
         {
@@ -337,7 +404,9 @@ impl<'a> Session<'a> {
                 body
             }
             "tools/list" => {
-                if self.strict && modern && params.get("cursor").is_some() {
+                if (self.strict && modern || self.compatible)
+                    && params.get("cursor").is_some_and(|v| modern || !v.is_null())
+                {
                     return invalid("Invalid cursor");
                 }
                 let tools = self
@@ -345,7 +414,8 @@ impl<'a> Session<'a> {
                     .tools
                     .iter()
                     .map(Tool::describe)
-                    .chain(self.json_tools.iter().map(|tool| tool.definition.clone()));
+                    .chain(self.json_tools.iter().map(|tool| tool.definition.clone()))
+                    .chain(self.commands.iter().map(|tool| tool.definition.clone()));
                 json!({"tools":tools.collect::<Vec<_>>()})
             }
             "tools/call" => {
@@ -358,14 +428,25 @@ impl<'a> Session<'a> {
                 let Some(values) = params.get("arguments").unwrap_or(&empty).as_object() else {
                     return invalid("Expected an object for arguments");
                 };
-                let (args, effect) = if let Some(tool) =
+                let typed = |args: Result<Vec<String>, &'static str>| {
+                    args.map(|args| args.into_iter().map(std::ffi::OsString::from).collect())
+                        .map_err(str::to_owned)
+                };
+                let (args, effect, command) = if let Some(tool) =
                     self.server.tools.iter().find(|t| params["name"] == t.name)
                 {
-                    (tool.arguments(values), tool.effect)
+                    (typed(tool.arguments(values)), tool.effect, None)
                 } else if let Some(tool) =
                     self.json_tools.iter().find(|t| params["name"] == t.name())
                 {
-                    (tool.arguments(values), tool.effect)
+                    (typed(tool.arguments(values)), tool.effect, None)
+                } else if let Some((index, tool)) = self
+                    .commands
+                    .iter()
+                    .enumerate()
+                    .find(|(_, t)| params["name"] == t.name())
+                {
+                    (tool.arguments(values), tool.effect, Some(index))
                 } else {
                     return invalid(if self.strict {
                         "Unknown tool name"
@@ -374,7 +455,7 @@ impl<'a> Session<'a> {
                     });
                 };
                 return match args {
-                    Err(reason) => Some(self.result(id, failure(reason), modern)),
+                    Err(reason) => Some(self.result(id, failure(&reason), modern)),
                     Ok(args) => scheduler.submit(
                         self,
                         Call {
@@ -382,6 +463,9 @@ impl<'a> Session<'a> {
                             modern,
                             args,
                             effect,
+                            command,
+                            token,
+                            cancelled: Default::default(),
                         },
                     ),
                 };

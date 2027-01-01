@@ -226,6 +226,22 @@ fn create(path: &Path, sddl: &str) -> io::Result<()> {
     }
 }
 
+fn exposed(result: io::Result<()>) -> io::Result<bool> {
+    match result {
+        Ok(()) => Ok(false),
+        Err(e) if e.kind() == io::ErrorKind::PermissionDenied => Ok(true),
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn file_exposed(file: &File) -> io::Result<bool> {
+    exposed(inspect(file, CHANGE))
+}
+
+pub(super) fn dir_exposed(path: &Path) -> io::Result<bool> {
+    exposed(open_directory(path, CHANGE))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -74,6 +74,7 @@ const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder/src/info.rs",
     "crates/zunder/src/lib.rs",
     "crates/zunder/src/scope.rs",
+    "crates/zunder/src/shell.rs",
 );
 
 macro_rules! site {

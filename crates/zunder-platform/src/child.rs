@@ -132,3 +132,63 @@ pub fn read_available(pipe: &mut PipeReader, buffer: &mut [u8]) -> io::Result<Op
     };
     pipe.read(buffer).map(Some)
 }
+
+/// Collect the foreground command's output. Unlike `OwnedChild`, a hook is
+/// allowed to start background tasks. Snapshot the pending bytes at exit so
+/// a descendant holding or writing to either pipe cannot delay the caller.
+/// Exceeding the stdout limit kills the foreground child. The returned bytes
+/// include the overflow, so callers can distinguish it from a normal exit.
+pub fn collect(command: &mut Command, limit: usize) -> io::Result<std::process::Output> {
+    use std::{
+        process::{Output, Stdio},
+        time::Duration,
+    };
+
+    fn drain(pipe: &mut PipeReader, bytes: &mut Vec<u8>) -> io::Result<usize> {
+        #[cfg(unix)]
+        let n = rustix::io::ioctl_fionread(&*pipe)?;
+        #[cfg(windows)]
+        let n = windows::available(pipe)?.unwrap_or(0) as u64;
+        pipe.take(n).read_to_end(bytes)
+    }
+
+    let (mut out, out_writer) = io::pipe()?;
+    let (mut err, err_writer) = io::pipe()?;
+    let result = command
+        .stdin(Stdio::null())
+        .stdout(out_writer)
+        .stderr(err_writer)
+        .spawn();
+    // Command retains the supplied writers after spawn, even on failure.
+    command.stdout(Stdio::inherit()).stderr(Stdio::inherit());
+    let mut child = result?;
+    let mut stdout = Vec::new();
+    let mut stderr = Vec::new();
+    let result = (|| loop {
+        let status = child.try_wait()?;
+        let n = drain(&mut out, &mut stdout)? + drain(&mut err, &mut stderr)?;
+        if let Some(status) = status {
+            return Ok(Output {
+                status,
+                stdout,
+                stderr,
+            });
+        }
+        if stdout.len() > limit {
+            child.kill()?;
+            return Ok(Output {
+                status: child.wait()?,
+                stdout,
+                stderr,
+            });
+        }
+        if n == 0 {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    })();
+    if result.is_err() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    result
+}

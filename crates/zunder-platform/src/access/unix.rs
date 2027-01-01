@@ -58,3 +58,11 @@ fn rejects_another_owner_even_without_write_bits() {
     assert!(!trusted(if geteuid().as_raw() == 1 { 2 } else { 1 }));
     assert!(trusted(0));
 }
+
+pub(super) fn file_exposed(file: &File) -> io::Result<bool> {
+    Ok(file.metadata()?.mode() & 0o022 != 0)
+}
+
+pub(super) fn dir_exposed(path: &Path) -> io::Result<bool> {
+    Ok(path.metadata()?.mode() & 0o022 != 0)
+}

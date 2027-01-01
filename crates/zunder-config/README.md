@@ -28,6 +28,13 @@ root. Only a fixed tool compatibility rule can extend the walk above a
 repository. Ambiguous directories and bad selections fail. Missing implicit
 configuration uses the validated empty document. `validate` requires a file.
 
+For a migration, use `Loader::discover` to select the source or
+`Loader::find_in` to check a single directory. Decode one snapshot into
+a JSON value, then call `Loader::from_document` with that value, the
+selected source and the file path. This runs the typed checks and trust
+assessment on the snapshot without reopening the file. The editor keeps
+the original bytes for comparison, recovery and an exact backup.
+
 `Loaded::origins` maps each effective leaf path to its source, file and
 tool-assessed trust. Sequence indices are decimal path segments. A value
 explicitly set to its default still comes from the file. The tool decides

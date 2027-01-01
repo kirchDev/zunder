@@ -205,6 +205,7 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
     let raw = match input.as_str() {
         "empty" => Some(""),
         "partial" => Some("{"),
+        "other-route" => Some(r#"{"schemaVersion":1,"command":"different","ok":true,"data":{}}"#),
         "wrong" => Some(r#"{"schemaVersion":1,"command":"inspect","ok":true,"data":[]}"#),
         "twice" => Some(r#"{"schemaVersion":1,"command":"inspect","ok":true,"data":{}} {}"#),
         "duplicate" => {
@@ -233,6 +234,10 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
         "args":env::args().skip(1).collect::<Vec<_>>(),
         "label":label,"input":input,"count":count,"check":check
     });
+    if label == "--output-schema=legacy" && check {
+        assert_eq!(env::var("SAMPLE_MODE").unwrap(), "bound");
+        assert_eq!(globals.schema, Some(zunder_output::Schema::V1));
+    }
     if input == "numbers" {
         data = json!({
             "ratios": (1..=200).map(|i| f64::from(i) / 201.0).collect::<Vec<_>>(),
@@ -277,7 +282,12 @@ fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
         Ok(data)
     };
     let matches = with_output(clap::Command::new("sample"))
-        .try_get_matches_from(env::args_os().skip(1).take(5))
+        .try_get_matches_from(
+            env::args_os()
+                .skip(1)
+                .filter(|word| word != "--check")
+                .take(5),
+        )
         .unwrap();
     let output = Output::Formatted {
         default: "human",
@@ -1003,6 +1013,98 @@ fn presentation_boundary() {
     assert!(over.to_string().len() <= 48 * 1024);
 }
 
+fn compatible_server() {
+    use zunder_mcp::{Arguments, CommandTool};
+    let mut child = Command::new("not-a-program");
+    child.env("SAMPLE_MODE", "bound");
+    let server = Server {
+        name: "sample",
+        version: "1",
+        tools: &[],
+    };
+    server.session().legacy_clients().progress().child_environment(&child)
+        .command_tool(CommandTool {
+            definition: json!({"name":"lookup","annotations":{"readOnlyHint":true},"inputSchema":{"type":"object"}}),
+            command: &["inspect"],
+            effect: Effect::Local,
+            bind: Box::new(|fields| {
+                let input = fields.get("input").and_then(Value::as_str).ok_or("Missing input")?;
+                if fields.len() != 1 { return Err("Unexpected field".into()); }
+                Ok(Arguments {
+                    words: vec!["--check"],
+                    options: vec![("--label", "--output-schema=legacy".into())],
+                    positional: vec![input.to_owned()],
+                })
+            }),
+            present: Box::new(|report, modern| {
+                assert!(!String::from_utf8_lossy(&report.stderr).contains("synthetic-private-stderr"));
+                let mut data = report.document["data"].clone();
+                if report.code >= 2 {
+                    data = report.document["error"].clone();
+                }
+                json!({"content":[{"type":"text","text":data.to_string()}],"isError":report.code >= 2, "modern":modern})
+            }),
+        })
+        .serve(io::stdin().lock(), GatedOutput).unwrap();
+}
+
+fn bound_commands() {
+    let mut client = Client::start("bound");
+    for version in ["2025-11-25", "2025-06-18"] {
+        let reply = client.request("initialize", json!({"protocolVersion":version}));
+        assert_eq!(reply["result"]["protocolVersion"], version);
+        let tools = client.request("tools/list", json!({"cursor":null,"_meta":null}));
+        assert_eq!(tools["result"]["tools"][0]["name"], "lookup");
+    }
+    let params = |value: &str| json!({"name":"lookup","arguments":{"input":value}});
+    for value in ["x".repeat(4097), "with\nnewline".to_string()] {
+        assert_eq!(
+            client.request("tools/call", params(&value))["result"]["isError"],
+            true
+        );
+    }
+    assert_eq!(client.starts(), 0);
+    let mut call = params("--help");
+    call["_meta"] = json!({"progressToken":7,"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}});
+    client.send(json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":call}));
+    for step in [0, 1] {
+        let reply = client.read();
+        assert_eq!(reply["method"], "notifications/progress");
+        assert_eq!(reply["params"]["progressToken"], 7);
+        assert_eq!(reply["params"]["progress"], step);
+    }
+    let tool = client.read();
+    assert_eq!(tool["id"], 9);
+    assert_eq!(tool["result"]["modern"], true, "{tool}");
+    let body: Value =
+        serde_json::from_str(tool["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(body["label"], "--output-schema=legacy");
+    assert_eq!(body["input"], "--help");
+    assert_eq!(
+        body["args"],
+        json!([
+            "inspect",
+            "--check",
+            "--format",
+            "json",
+            "--output-schema",
+            "v1",
+            "--no-input",
+            "--label=--output-schema=legacy",
+            "--",
+            "--help"
+        ])
+    );
+    assert_eq!(client.starts(), 1);
+    for value in ["error", "partial", "duplicate-tail", "other-route"] {
+        let failed = client.request("tools/call", params(value));
+        assert_eq!(failed["result"]["isError"], true);
+    }
+    let next = client.request("tools/call", params("finding"));
+    assert_eq!(next["result"]["isError"], false);
+    assert_eq!(client.starts(), 6);
+}
+
 fn main() -> ExitCode {
     match env::args().nth(1).as_deref() {
         Some("nested-leaf") => {
@@ -1056,6 +1158,10 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Some("bound") => {
+            compatible_server();
+            ExitCode::SUCCESS
+        }
         Some("json-server") => {
             Server {
                 name: "sample",
@@ -1100,6 +1206,7 @@ fn main() -> ExitCode {
                 ping_before_cancellation(stalled_tool, true);
             }
             broken_ping_output();
+            bound_commands();
             json_adapter();
             adapters();
             outcomes();

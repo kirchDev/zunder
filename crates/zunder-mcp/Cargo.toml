@@ -1,6 +1,6 @@
 [package]
 name = "zunder-mcp"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT"
@@ -9,7 +9,7 @@ repository = "https://github.com/kirchDev/zunder"
 publish = ["crates-io"]
 
 [dependencies]
-zunder-platform = { version = "0.1.0", path = "../zunder-platform" }
+zunder-platform = { version = "0.1.1", path = "../zunder-platform" }
 serde = "1"
 serde_json = { version = "1", features = ["float_roundtrip"] }
 struson = "0.8"

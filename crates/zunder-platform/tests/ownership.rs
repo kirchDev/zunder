@@ -22,9 +22,20 @@ fn main() {
     if let Some(role) = args.next().filter(|arg| {
         matches!(
             arg.to_str(),
-            Some("leader" | "leaf" | "race" | "leave" | "fail")
+            Some("leader" | "leaf" | "race" | "leave" | "fail" | "write" | "flood")
         )
     }) {
+        if role == "write" || role == "flood" {
+            use std::io::{self, Write};
+            let mut out = io::stdout().lock();
+            loop {
+                out.write_all(&[b'o'; 128 * 1024]).unwrap();
+                if role == "write" {
+                    io::stderr().write_all(&[b'e'; 80 * 1024]).unwrap();
+                    return;
+                }
+            }
+        }
         let path = args.next().unwrap();
         let dir = Path::new(&path);
         if role == "leader" || role == "leave" {
@@ -50,6 +61,13 @@ fn main() {
 
     let run =
         |role: &str, dir: &Path| OwnedChild::spawn(Command::new(&exe).arg(role).arg(dir)).unwrap();
+    let written = zunder_platform::collect(Command::new(&exe).arg("write"), 128 * 1024).unwrap();
+    assert!(written.status.success());
+    assert_eq!(written.stdout, vec![b'o'; 128 * 1024]);
+    assert_eq!(written.stderr, vec![b'e'; 80 * 1024]);
+    let overflow = zunder_platform::collect(Command::new(&exe).arg("flood"), 1024).unwrap();
+    assert!(!overflow.status.success());
+    assert!(overflow.stdout.len() > 1024);
     let a = tempfile::tempdir().unwrap();
     let b = tempfile::tempdir().unwrap();
     let first = run("leader", a.path());
