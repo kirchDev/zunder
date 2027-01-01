@@ -32,6 +32,22 @@ impl OwnedChild {
         })
     }
 
+    /// Run a Windows console command without opening a window. Redirect its
+    /// three streams first. The parent's standard handles become non-inheritable
+    /// so a continuing child cannot keep the parent's protocol pipes open.
+    ///
+    /// Set `end_with_parent` for work that is safe to interrupt if the parent
+    /// is killed. In both modes `finish` and `Drop` still stop the entire job.
+    #[cfg(windows)]
+    pub fn spawn_hidden(command: &mut Command, end_with_parent: bool) -> io::Result<Self> {
+        let (child, job) = windows::Job::spawn_hidden(command, end_with_parent)?;
+        Ok(Self {
+            child,
+            job,
+            finished: false,
+        })
+    }
+
     pub fn exited(&mut self) -> io::Result<bool> {
         #[cfg(unix)]
         {

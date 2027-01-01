@@ -20,6 +20,7 @@ pub(crate) struct Output {
 
 pub(crate) struct Process {
     child: zunder_platform::OwnedChild,
+    effect: Effect,
     #[cfg(unix)]
     programs: File,
     stdout: File,
@@ -27,7 +28,11 @@ pub(crate) struct Process {
 }
 
 impl Process {
-    pub fn spawn(args: &[OsString], env: &[(OsString, Option<OsString>)]) -> io::Result<Self> {
+    pub fn spawn(
+        args: &[OsString],
+        env: &[(OsString, Option<OsString>)],
+        effect: Effect,
+    ) -> io::Result<Self> {
         // Files cannot fill a pipe while the parent waits. An inherited
         // descriptor in a background process cannot hold a reader open.
         let stdout = tempfile::tempfile()?;
@@ -45,7 +50,12 @@ impl Process {
             .stdout(stdout.try_clone()?)
             .stderr(stderr.try_clone()?);
         #[cfg(windows)]
-        command.stdin(std::process::Stdio::null());
+        let child = {
+            command.stdin(std::process::Stdio::null());
+            // Only local reads may be cut short. An interrupted clone, for
+            // example, could leave a checkout that has not passed its checks.
+            zunder_platform::OwnedChild::spawn_hidden(&mut command, effect == Effect::Local)?
+        };
         #[cfg(unix)]
         let programs = {
             use std::os::unix::fs::MetadataExt;
@@ -63,9 +73,11 @@ impl Process {
                 .env("_ZUNDER_MCP_PROGRAMS", format!("{}:{}", id.dev(), id.ino()));
             control
         };
+        #[cfg(unix)]
         let child = zunder_platform::OwnedChild::spawn(&mut command)?;
         Ok(Self {
             child,
+            effect,
             #[cfg(unix)]
             programs,
             stdout,
@@ -73,18 +85,17 @@ impl Process {
         })
     }
 
-    pub fn finish(self, effect: Effect, cancelled: &AtomicBool) -> io::Result<Output> {
+    pub fn finish(self, cancelled: &AtomicBool) -> io::Result<Output> {
         let start = std::time::Instant::now();
-        self.wait(effect, cancelled, || start.elapsed())
+        self.wait(cancelled, || start.elapsed())
     }
 
     fn wait(
         mut self,
-        effect: Effect,
         cancelled: &AtomicBool,
         mut elapsed: impl FnMut() -> Duration,
     ) -> io::Result<Output> {
-        let change = matches!(effect, Effect::Change { .. });
+        let change = matches!(self.effect, Effect::Change { .. });
         let limit = Duration::from_secs(if change { 3600 } else { 300 });
         let mut child = self.child;
         let result: io::Result<u64> = (|| loop {
@@ -97,7 +108,7 @@ impl Process {
             if exited {
                 return Ok(stdout_len);
             }
-            if effect == Effect::Local && cancelled.load(Ordering::Relaxed) {
+            if self.effect == Effect::Local && cancelled.load(Ordering::Relaxed) {
                 return Err(io::ErrorKind::Interrupted.into());
             }
             let now = elapsed();
@@ -164,12 +175,13 @@ mod tests {
                     "process::tests::waiting_child".into(),
                 ],
                 &[],
+                effect,
             )
             .unwrap();
             let end = Duration::from_secs(seconds);
             let mut ticks = [end - Duration::from_nanos(1), end].into_iter();
             let error = child
-                .wait(effect, &AtomicBool::new(false), || {
+                .wait(&AtomicBool::new(false), || {
                     ticks.next().expect("deadline passed")
                 })
                 .unwrap_err();
@@ -180,6 +192,6 @@ mod tests {
 
     #[test]
     fn spawn_failure_is_not_an_empty_report() {
-        assert!(Process::spawn(&["nul\0argument".into()], &[]).is_err());
+        assert!(Process::spawn(&["nul\0argument".into()], &[], Effect::Local).is_err());
     }
 }

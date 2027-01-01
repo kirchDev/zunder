@@ -280,7 +280,7 @@ impl<W: Write + Send> Scheduler<W> {
             let cancelled = call.cancelled.clone();
             // Spawn under the same lock as cancellation. A queued change
             // cannot slip through between removing the call and starting it.
-            let child = Process::spawn(&call.args, &server.env);
+            let child = Process::spawn(&call.args, &server.env, call.effect);
             if child.is_ok() {
                 state.progress(&call, server, 1);
                 self.ready.notify_all();
@@ -293,7 +293,7 @@ impl<W: Write + Send> Scheduler<W> {
             });
             drop(state);
             let result = child.and_then(|child| {
-                let output = child.finish(call.effect, &cancelled)?;
+                let output = child.finish(&cancelled)?;
                 Ok(server.present(output, call.command, call.modern))
             });
             let result = match result {
