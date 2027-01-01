@@ -1627,7 +1627,7 @@ dependencies = [
 
 [[package]]
 name = "zunder-cli"
-version = "0.1.0"
+version = "0.6.0-dev"
 dependencies = [
  "clap",
  "flate2",
