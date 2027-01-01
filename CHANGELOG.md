@@ -1,3 +1,9 @@
+# 0.5.0 (2027-01-01)
+
+## Features
+
+- **runtime:** share shell profiles, MCP command adapters and verified updates ([be23ebb](https://github.com/kirchdev/zunder/commit/be23ebb47a306362c82561998483b55572524dec))
+
 # 0.4.0 (2027-01-01)
 
 ## Features
