@@ -395,6 +395,39 @@ fn generated_project_ships_both_platforms() {
     }
 }
 
+fn check_generator_release(generator: &str) {
+    // A promotion still carries the previous release notes. A managed PR must
+    // replace the development version, even if a version selector was lost.
+    if !env!("CARGO_PKG_VERSION_PRE").is_empty()
+        && std::env::var("GITHUB_HEAD_REF").as_deref() != Ok("bumpthis/release/main")
+    {
+        return;
+    }
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let package: serde_json::Value =
+        serde_json::from_slice(&fs::read(root.join("package.json")).unwrap()).unwrap();
+    assert_eq!(package["version"], generator, "generator release drift");
+    if env!("CARGO_PKG_VERSION_MAJOR") == "0" && env!("CARGO_PKG_VERSION_PATCH") == "0" {
+        let notes = fs::read_to_string(root.join("CHANGELOG.md")).unwrap();
+        let mut lines = notes.lines();
+        assert!(
+            lines
+                .next()
+                .unwrap()
+                .starts_with(&format!("# {generator} "))
+        );
+        assert!(
+            lines
+                .take_while(|line| !line.starts_with("# "))
+                .any(|line| {
+                    line.split_once("**Migration**")
+                        .is_some_and(|(_, text)| text.contains(char::is_alphanumeric))
+                }),
+            "include migration steps or state that none are needed in this minor's change file"
+        );
+    }
+}
+
 #[test]
 fn portable_baseline() {
     let tmp = tempdir().unwrap();
@@ -409,6 +442,7 @@ fn portable_baseline() {
         "ed2ed87124612445d7dc26a678dd808a3a6f5282d6f8b1e2ec224a55a0b280d0"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
+    check_generator_release(meta["generator"].as_str().unwrap());
     let clone = tmp.path().join("elsewhere");
     for (name, data, mode) in snapshot(&path) {
         use std::os::unix::fs::PermissionsExt;
@@ -1326,7 +1360,7 @@ fn completion_placeholder_uses_the_displayed_name() {
 }
 
 #[test]
-fn sync_from_first_release_preserves_conflicts_and_converges() {
+fn sync_from_first_release_skips_minors_preserves_conflicts_and_converges() {
     use zunder_reference::writer::checksum;
     let tmp = tempdir().unwrap();
     let archive = include_bytes!("fixtures/demo-0.1.0.tar.gz");
@@ -1342,6 +1376,11 @@ fn sync_from_first_release_preserves_conflicts_and_converges() {
     let old = state();
     let original = fs::read(&managed).unwrap();
     assert_eq!(old["generator"], "0.1.0");
+    let workflow = ".github/workflows/release.yml";
+    let local_job = "  local:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo local\n";
+    let release = path.join(workflow);
+    let original_workflow = fs::read_to_string(&release).unwrap();
+    fs::write(&release, format!("{original_workflow}{local_job}")).unwrap();
     assert_eq!(
         old["checksums"][file],
         checksum(std::str::from_utf8(&original).unwrap())
@@ -1358,8 +1397,27 @@ fn sync_from_first_release_preserves_conflicts_and_converges() {
     fs::create_dir(expected.parent().unwrap()).unwrap();
     run(&expected, &["new"], 0);
     let current = state();
+    let generated = fs::read_to_string(expected.join(workflow)).unwrap();
+    assert_ne!(generated, original_workflow);
+    assert_eq!(
+        fs::read_to_string(&release).unwrap(),
+        format!("{generated}{local_job}")
+    );
     assert_ne!(old["revision"], current["revision"]);
-    assert_eq!(current["generator"], env!("CARGO_PKG_VERSION"));
+    assert_ne!(old["scaffold"], current["scaffold"]);
+    assert_ne!(old["checksums"][file], current["checksums"][file]);
+    assert_ne!(old["generator"], current["generator"]);
+    let version = Command::new(env!("CARGO_BIN_EXE_zunder"))
+        .arg("--version")
+        .output()
+        .unwrap();
+    assert!(version.status.success());
+    let text = String::from_utf8(version.stdout).unwrap();
+    let generator = text.trim().strip_prefix("zunder-cli ").unwrap();
+    assert_eq!(current["generator"], generator);
+    let major = env!("CARGO_PKG_VERSION_MAJOR").parse::<u64>().unwrap();
+    let minor = env!("CARGO_PKG_VERSION_MINOR").parse::<u64>().unwrap();
+    assert!(major > 0 || minor >= 3, "the jump from 0.1 must skip 0.2");
     assert_eq!(
         current,
         serde_json::from_slice::<serde_json::Value>(
