@@ -1,11 +1,11 @@
 <div align="center">
 
-# 🧰 zunder
-
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/_assets/brand/wordmark-dark.svg">
-  <img src="docs/_assets/brand/wordmark.svg" alt="zunder wordmark" width="226">
-</picture>
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/_assets/brand/wordmark-dark.svg">
+    <img src="docs/_assets/brand/wordmark.svg" alt="zunder" height="48">
+  </picture>
+</h1>
 
 **The Rust framework for kirchDev command-line tools — one base for parsing, output, config, MCP, self-update and packaging**
 
