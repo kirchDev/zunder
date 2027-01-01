@@ -29,7 +29,7 @@ forgemap, bumpthis and gitignore-sync each built the same infrastructure — arg
 
 Build from a checkout with the Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml). The [installation guide](docs/3.getting-started/1.installation.md) has the developer CLI build and help commands.
 
-For a specific 0.1.x release, use its [GitHub source archive](https://github.com/kirchDev/zunder/releases). The commands above follow `dev`. See the [package checks](docs/2.contributing/2.releases.md#first-release-criteria) for the library and the separate publication steps for crates.io and npm.
+For a Rust project, add the [published library](https://crates.io/crates/zunder) with `cargo add zunder@=0.1.3`. The library and repository versions advance independently. To build the developer CLI at a specific release, use its [GitHub source archive](https://github.com/kirchDev/zunder/releases). The commands above follow `dev`.
 
 ### Skill for Rust CLI authors
 
@@ -56,7 +56,7 @@ Follow [First run](docs/3.getting-started/2.first-run.md) to run the demo, then 
 
 ## 📚 Documentation
 
-The [docs](docs/index.md) cover the framework's [architecture](docs/1.concepts/1.architecture.md), the tool [migration roadmap](docs/1.concepts/2.roadmap.md) and the contributor workflow.
+The [docs](docs/index.md) cover the framework's [architecture](docs/1.concepts/1.architecture.md) and the contributor workflow. The [core feature matrix](docs/1.concepts/4.feature-matrix.md) links each capability to its tests. The [migration reviews](docs/1.concepts/2.roadmap.md) record compatibility and live upgrades.
 
 ## 🤝 Contributing
 

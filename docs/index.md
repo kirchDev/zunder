@@ -12,8 +12,9 @@ provides libraries for output, configuration, terminal interactions, MCP
 and verified updates. The developer CLI scaffolds tool repositories, checks
 generated files for drift and stages signed release artifacts.
 
-Start with [Installation](/getting-started/installation) to get the source and build
-the developer CLI, then [run the demo](/getting-started/first-run).
+Start with [Installation](/getting-started/installation) to add the library
+from crates.io or build the developer CLI. You can also
+[run the demo](/getting-started/first-run) from a checkout.
 
 <span id="sections"></span>
 
@@ -24,8 +25,8 @@ the developer CLI, then [run the demo](/getting-started/first-run).
 
 ## Concepts
 
-See how the framework divides responsibilities and how existing tools migrate
-to zunder.
+The [core feature matrix](/concepts/feature-matrix) shows what the framework
+provides and how gitignore-sync, bumpthis and forgemap use it.
 
 ::page-cards{path="/concepts"}
 ::
