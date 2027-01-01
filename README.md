@@ -31,15 +31,19 @@ Build from a checkout with the Rust toolchain pinned in [rust-toolchain.toml](ru
 
 For a Rust project, add the [published library](https://crates.io/crates/zunder) with `cargo add zunder@=0.1.3`. The library and repository versions advance independently. To build the developer CLI at a specific release, use its [GitHub source archive](https://github.com/kirchDev/zunder/releases). The commands above follow `dev`.
 
-### Skill for Rust CLI authors
+### Skills for Rust CLI authors
 
-The [zunder skill](skills/zunder/SKILL.md) helps you start a CLI or add a command using the library revision your project selects. From the consumer project, point the skills installer at this checkout and select only `zunder` for Codex.
+- [zunder](skills/zunder/SKILL.md) helps you start a CLI or add a command using the library revision your project selects.
+- [upgrade-zunder](skills/upgrade-zunder/SKILL.md) checks an existing CLI against a requested crate version. It can prepare a verified patch for the [0.1.1 → 0.1.2 method collision](skills/upgrade-zunder/references/app-about.md) without editing your checkout.
+
+From the consumer project, run the command for the skill you need.
 
 ```bash
 pnpm dlx skills add /path/to/zunder/skills --skill zunder --agent codex
+pnpm dlx skills add /path/to/zunder/skills --skill upgrade-zunder --agent codex
 ```
 
-Keep the installed copy in `.agents/skills/zunder/` out of Git. Installing this skill leaves your Cargo dependencies unchanged.
+Keep installed copies under `.agents/skills/` out of Git. Installation leaves your Cargo dependencies unchanged.
 
 ## 🚀 Quick start
 
