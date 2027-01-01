@@ -16,6 +16,25 @@ pub struct Notice {
     pub opt_out: bool,
 }
 
+impl Notice {
+    /// Use the same gate for cached messages and detached workers. A caller
+    /// may narrow the set of commands but must check before creating files.
+    pub fn eligible(self) -> bool {
+        self.human
+            && self.stdout_tty
+            && self.stderr_tty
+            && !self.ci
+            && !self.offline
+            && !self.opt_out
+    }
+
+    /// One product-wide cooldown, including failed attempts. A clock moved
+    /// backwards must not open another request slot.
+    pub fn due(attempt: Option<u64>, now: u64) -> bool {
+        attempt.is_none_or(|at| now.saturating_sub(at) >= 86400)
+    }
+}
+
 #[derive(Debug)]
 pub struct LastCheck {
     pub attempt: Option<u64>,
@@ -86,13 +105,7 @@ impl<T: Transport> Client<'_, T> {
         current: &Version,
         mut stderr: impl Write,
     ) {
-        if !context.human
-            || !context.stdout_tty
-            || !context.stderr_tty
-            || context.ci
-            || context.offline
-            || context.opt_out
-        {
+        if !context.eligible() {
             return;
         }
         if let Ok(Some(newer)) = self.automatic(user_cache, now)
@@ -107,7 +120,7 @@ impl<T: Transport> Client<'_, T> {
         let _lock = crate::exclusive(&path.with_extension("lock"))?;
         let mut record = Record::load(&path)?;
         if let Some(at) = record.attempt
-            && now.saturating_sub(at) < 86400
+            && !Notice::due(Some(at), now)
         {
             return Ok(record
                 .checked()?

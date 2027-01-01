@@ -67,6 +67,72 @@ pub fn verify_asset(
     Ok(hash)
 }
 
+/// Files already fetched by installers or tools that use a release mirror.
+/// The caller pins the public key and selects the version independently.
+pub struct SignedRelease<'a> {
+    pub manifest: &'a [u8],
+    pub manifest_signature: &'a [u8],
+    pub archive: &'a [u8],
+    pub archive_signature: &'a [u8],
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReleaseError {
+    TooLarge,
+    Signature(AssetError),
+    Checksum,
+    Archive,
+}
+
+impl Product {
+    /// Apply the network updater's bounds, signature bindings and archive
+    /// rules to a previously downloaded set of files.
+    pub fn verify_release(
+        &self,
+        version: &Version,
+        key: &PublicKey,
+        files: SignedRelease<'_>,
+    ) -> Result<Verified, ReleaseError> {
+        if files.archive.len() > MAX_BINARY
+            || [
+                files.manifest,
+                files.manifest_signature,
+                files.archive_signature,
+            ]
+            .iter()
+            .any(|b| b.len() > METADATA)
+        {
+            return Err(ReleaseError::TooLarge);
+        }
+        let tag = format!("{}{version}", self.prefix);
+        let name = format!("{}-{}.tar.gz", self.bin, self.target);
+        let verify = |file: &str, data: &[u8], signature: &[u8]| {
+            verify_asset(key, &self.bin, &tag, file, data, signature, None)
+                .map_err(ReleaseError::Signature)
+        };
+        verify(SUMS, files.manifest, files.manifest_signature)?;
+        let hash = verify(&name, files.archive, files.archive_signature)?;
+        self.unpack_verified(version, &name, &hash, files.manifest, files.archive)
+    }
+
+    fn unpack_verified(
+        &self,
+        version: &Version,
+        name: &str,
+        hash: &str,
+        sums: &[u8],
+        archive: &[u8],
+    ) -> Result<Verified, ReleaseError> {
+        checksum(sums, name, hash).map_err(|_| ReleaseError::Checksum)?;
+        let binary = unpack(archive, &self.executable()).ok_or(ReleaseError::Archive)?;
+        Ok(Verified {
+            binary,
+            product: self.clone(),
+            version: version.clone(),
+        })
+    }
+}
+
 impl<T: Transport> Client<'_, T> {
     /// Supply the tool's pinned minisign public key, never one from the response.
     pub fn download(&mut self, version: &Version, key: &str) -> Result<Verified, Error> {
@@ -85,13 +151,11 @@ impl<T: Transport> Client<'_, T> {
         };
         let (sums, _) = signed(SUMS, METADATA)?;
         let (archive, hash) = signed(&name, MAX_BINARY)?;
-        checksum(&sums, &name, &hash)?;
-        let binary = unpack(&archive, &p.executable()).ok_or(Error::Archive)?;
-        Ok(Verified {
-            binary,
-            product: p.clone(),
-            version: version.clone(),
-        })
+        p.unpack_verified(version, &name, &hash, &sums, &archive)
+            .map_err(|e| match e {
+                ReleaseError::Checksum => Error::Checksum,
+                _ => Error::Archive,
+            })
     }
 }
 

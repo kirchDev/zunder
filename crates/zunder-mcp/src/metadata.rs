@@ -191,3 +191,43 @@ pub fn valid_retry_params(params: &Value) -> bool {
         })
     })
 }
+
+/// Pre-existing clients can omit optional metadata by encoding it as null.
+/// Modern fields select the per-request protocol even after initialization.
+pub(crate) fn compatible_version<'a>(
+    method: &str,
+    params: &'a Value,
+    initialized: bool,
+) -> Result<Option<&'a str>, &'static str> {
+    let meta = params.get("_meta");
+    let per_request = meta.is_some_and(|m| {
+        [PROTOCOL_VERSION, CLIENT_CAPABILITIES, CLIENT_INFO]
+            .iter()
+            .any(|key| m.get(*key).is_some())
+    });
+    let modern = per_request
+        || method == "server/discover"
+        || (!initialized && !matches!(method, "initialize" | "ping"));
+    if meta.is_some_and(|v| (modern || !v.is_null()) && !v.is_object()) {
+        return Err("_meta must be an object");
+    }
+    if !modern {
+        return Ok(None);
+    }
+    let meta = &params["_meta"];
+    let version = meta[PROTOCOL_VERSION]
+        .as_str()
+        .ok_or("Expected protocol version in _meta")?;
+    if version == super::MODERN {
+        if !meta[CLIENT_CAPABILITIES].is_object() {
+            return Err("Expected client capabilities in _meta");
+        }
+        if meta
+            .get(CLIENT_INFO)
+            .is_some_and(|v| !v["name"].is_string() || !v["version"].is_string())
+        {
+            return Err("Expected client name and version");
+        }
+    }
+    Ok(Some(version))
+}

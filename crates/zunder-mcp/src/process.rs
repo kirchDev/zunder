@@ -1,5 +1,6 @@
 use crate::Effect;
 use std::{
+    ffi::OsString,
     fs::File,
     io::{self, Read, Seek},
     process::Command,
@@ -8,7 +9,14 @@ use std::{
     time::Duration,
 };
 
-const MAX_READ_OUTPUT: u64 = 32 << 20;
+pub(crate) const MAX_READ_OUTPUT: u64 = 32 << 20;
+
+#[derive(Debug)]
+pub(crate) struct Output {
+    pub code: Option<i32>,
+    pub stdout: io::Take<File>,
+    pub stderr: io::Take<File>,
+}
 
 pub(crate) struct Process {
     child: zunder_platform::OwnedChild,
@@ -19,12 +27,19 @@ pub(crate) struct Process {
 }
 
 impl Process {
-    pub fn spawn(args: &[String]) -> io::Result<Self> {
+    pub fn spawn(args: &[OsString], env: &[(OsString, Option<OsString>)]) -> io::Result<Self> {
         // Files cannot fill a pipe while the parent waits. An inherited
         // descriptor in a background process cannot hold a reader open.
         let stdout = tempfile::tempfile()?;
         let stderr = tempfile::tempfile()?;
         let mut command = Command::new(std::env::current_exe()?);
+        for (key, value) in env {
+            if let Some(value) = value {
+                command.env(key, value);
+            } else {
+                command.env_remove(key);
+            }
+        }
         command
             .args(args)
             .stdout(stdout.try_clone()?)
@@ -58,11 +73,7 @@ impl Process {
         })
     }
 
-    pub fn finish(
-        self,
-        effect: Effect,
-        cancelled: &AtomicBool,
-    ) -> io::Result<(Option<i32>, io::Take<File>)> {
+    pub fn finish(self, effect: Effect, cancelled: &AtomicBool) -> io::Result<Output> {
         let start = std::time::Instant::now();
         self.wait(effect, cancelled, || start.elapsed())
     }
@@ -72,7 +83,7 @@ impl Process {
         effect: Effect,
         cancelled: &AtomicBool,
         mut elapsed: impl FnMut() -> Duration,
-    ) -> io::Result<(Option<i32>, io::Take<File>)> {
+    ) -> io::Result<Output> {
         let change = matches!(effect, Effect::Change { .. });
         let limit = Duration::from_secs(if change { 3600 } else { 300 });
         let mut child = self.child;
@@ -102,7 +113,12 @@ impl Process {
         drained?;
         let length = result?;
         self.stdout.rewind()?;
-        Ok((status.code(), self.stdout.take(length)))
+        self.stderr.rewind()?;
+        Ok(Output {
+            code: status.code(),
+            stdout: self.stdout.take(length),
+            stderr: self.stderr.take(MAX_READ_OUTPUT),
+        })
     }
 }
 
@@ -141,11 +157,14 @@ mod tests {
             open_world: false,
         };
         for (effect, seconds) in [(Effect::Local, 300), (Effect::Remote, 300), (change, 3600)] {
-            let child = Process::spawn(&[
-                "--ignored".into(),
-                "--exact".into(),
-                "process::tests::waiting_child".into(),
-            ])
+            let child = Process::spawn(
+                &[
+                    "--ignored".into(),
+                    "--exact".into(),
+                    "process::tests::waiting_child".into(),
+                ],
+                &[],
+            )
             .unwrap();
             let end = Duration::from_secs(seconds);
             let mut ticks = [end - Duration::from_nanos(1), end].into_iter();
@@ -161,6 +180,6 @@ mod tests {
 
     #[test]
     fn spawn_failure_is_not_an_empty_report() {
-        assert!(Process::spawn(&["nul\0argument".into()]).is_err());
+        assert!(Process::spawn(&["nul\0argument".into()], &[]).is_err());
     }
 }

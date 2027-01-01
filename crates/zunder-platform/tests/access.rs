@@ -1,5 +1,7 @@
 use std::fs;
-use zunder_platform::access::{check_private, create_private, installation, open_file};
+use zunder_platform::access::{
+    check_private, create_private, dir_exposed, file_exposed, installation, open_file,
+};
 
 #[test]
 fn private_staging_never_reuses_a_shared_directory() {
@@ -11,7 +13,8 @@ fn private_staging_never_reuses_a_shared_directory() {
     assert!(create_private(&stage).is_err());
     let file = stage.join("binary");
     fs::write(&file, b"verified").unwrap();
-    open_file(&file).unwrap();
+    assert!(!file_exposed(&open_file(&file).unwrap()).unwrap());
+    assert!(!dir_exposed(&stage).unwrap());
     assert!(open_file(&stage).is_err());
 }
 
@@ -33,6 +36,7 @@ fn only_ancestors_may_be_sticky_and_writable() {
         fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap()
     };
     mode(&parent, 0o775);
+    assert!(dir_exposed(&parent).unwrap());
     assert!(installation(&checked).is_err());
     mode(&parent, 0o1777);
     installation(&checked).unwrap();
@@ -48,6 +52,7 @@ fn only_ancestors_may_be_sticky_and_writable() {
     let file = leaf.join("binary");
     fs::write(&file, b"old").unwrap();
     mode(&file, 0o775);
+    assert!(file_exposed(&fs::File::open(&file).unwrap()).unwrap());
     assert!(open_file(&file).is_err());
     mode(&file, 0o755);
     fs::hard_link(&file, leaf.join("alias")).unwrap();

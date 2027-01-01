@@ -1607,7 +1607,7 @@ checksum = "29666d0abbfad1e3dc4dcf6144730dd3a3ab225bbbdac83319345b1b44ccfc1b"
 
 [[package]]
 name = "zunder"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "clap",
  "clap_complete",
@@ -1650,7 +1650,7 @@ dependencies = [
 
 [[package]]
 name = "zunder-config"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "jsonschema",
@@ -1670,7 +1670,7 @@ version = "0.1.0"
 
 [[package]]
 name = "zunder-mcp"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "clap",
  "serde",
@@ -1697,7 +1697,7 @@ dependencies = [
 
 [[package]]
 name = "zunder-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "rustix",
  "tempfile",
@@ -1774,7 +1774,7 @@ dependencies = [
 
 [[package]]
 name = "zunder-update"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "flate2",
  "minisign",

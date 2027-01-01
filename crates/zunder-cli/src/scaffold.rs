@@ -74,6 +74,7 @@ const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder/src/info.rs",
     "crates/zunder/src/lib.rs",
     "crates/zunder/src/scope.rs",
+    "crates/zunder/src/shell.rs",
 );
 
 macro_rules! site {
@@ -130,7 +131,7 @@ pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()>
     Ok(())
 }
 
-pub const REVISION: &str = "9c8c187cad4c3194abb69e09eb3ad5b33decc243";
+pub const REVISION: &str = "b66c62858c77760523ea6b68e7f4744d134c4b60";
 pub fn digest() -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();

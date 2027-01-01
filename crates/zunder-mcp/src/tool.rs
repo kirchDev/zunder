@@ -182,20 +182,12 @@ impl JsonTool {
     }
 
     pub(crate) fn valid(&self) -> bool {
-        let name = self.name();
         !self.command.is_empty()
             && self
                 .command
                 .iter()
                 .all(|word| !word.is_empty() && !word.starts_with('-') && !word.contains('\0'))
-            && !name.is_empty()
-            && name.len() <= 128
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-            && self.definition["inputSchema"]["type"] == "object"
-            && self.definition["annotations"]["readOnlyHint"]
-                == !matches!(self.effect, Effect::Change { .. })
+            && valid_definition(&self.definition, self.effect)
     }
 
     pub(crate) fn arguments(
@@ -214,4 +206,116 @@ impl JsonTool {
         args.push(format!("--mcp-input={input}"));
         Ok(args)
     }
+}
+
+/// A consumer's typed mapping to its existing command grammar. Only static
+/// words can become flags or subcommands. Dynamic values are attached to a
+/// declared option or placed after the option terminator.
+#[derive(Default)]
+pub struct Arguments {
+    pub words: Vec<&'static str>,
+    pub options: Vec<(&'static str, std::ffi::OsString)>,
+    pub positional: Vec<String>,
+}
+
+impl Arguments {
+    pub(crate) fn build(self, command: &[&str]) -> Result<Vec<std::ffi::OsString>, String> {
+        use std::ffi::OsString;
+        let mut args = Vec::new();
+        for word in command.iter().copied().chain(self.words) {
+            if reserved(word) {
+                return Err("Invalid fixed command word".into());
+            }
+            args.push(OsString::from(word));
+        }
+        args.extend(
+            ["--format", "json", "--output-schema", "v1", "--no-input"].map(OsString::from),
+        );
+        for (flag, value) in self.options {
+            if !flag.starts_with("--") || flag.contains('=') || reserved(flag) {
+                return Err("Invalid option name".into());
+            }
+            let mut entry = OsString::from(flag);
+            entry.push("=");
+            entry.push(value);
+            args.push(entry);
+        }
+        if !self.positional.is_empty() {
+            args.push("--".into());
+            args.extend(self.positional.into_iter().map(OsString::from));
+        }
+        Ok(args)
+    }
+}
+
+fn reserved(word: &str) -> bool {
+    word.is_empty()
+        || word.contains('\0')
+        || matches!(
+            word.split('=').next(),
+            Some("--" | "--format" | "--output-schema" | "--json" | "--no-input")
+        )
+}
+
+/// A validated v1 document and the separately captured diagnostics. Only
+/// opt into consumer presentation for a tool whose stderr is safe to show.
+pub struct ChildReport {
+    pub code: i32,
+    pub document: Value,
+    pub stderr: Vec<u8>,
+}
+
+type Bind<'a> = dyn Fn(&Map<String, Value>) -> Result<Arguments, String> + Sync + 'a;
+type Present<'a> = dyn Fn(ChildReport, bool) -> Value + Sync + 'a;
+
+/// A fixed re-execution route with domain-specific validation and an existing
+/// client representation. Neither callback executes a domain command.
+pub struct CommandTool<'a> {
+    pub command: &'static [&'static str],
+    pub definition: Value,
+    pub effect: Effect,
+    pub bind: Box<Bind<'a>>,
+    /// Convert a validated report to a tool result. The boolean selects
+    /// per-request metadata versus an initialized legacy session.
+    pub present: Box<Present<'a>>,
+}
+
+impl CommandTool<'_> {
+    pub(crate) fn name(&self) -> &str {
+        self.definition["name"].as_str().unwrap_or_default()
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        self.command
+            .first()
+            .is_some_and(|word| !word.starts_with('-'))
+            && self.command.iter().all(|word| !reserved(word))
+            && valid_definition(&self.definition, self.effect)
+    }
+
+    pub(crate) fn arguments(
+        &self,
+        values: &Map<String, Value>,
+    ) -> Result<Vec<std::ffi::OsString>, String> {
+        let args = (self.bind)(values)?;
+        if values
+            .values()
+            .filter_map(Value::as_str)
+            .any(|s| s.len() > 4096 || s.chars().any(|c| c.is_control() && c != '\t'))
+        {
+            return Err("Invalid text argument".into());
+        }
+        args.build(self.command)
+    }
+}
+
+fn valid_definition(definition: &Value, effect: Effect) -> bool {
+    let name = definition["name"].as_str().unwrap_or_default();
+    !name.is_empty()
+        && name.len() <= 128
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+        && definition["inputSchema"]["type"] == "object"
+        && definition["annotations"]["readOnlyHint"] == !matches!(effect, Effect::Change { .. })
 }
