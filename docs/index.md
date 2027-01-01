@@ -12,9 +12,9 @@ provides libraries for output, configuration, terminal interactions, MCP
 and verified updates. The developer CLI scaffolds tool repositories, checks
 generated files for drift and stages signed release artifacts.
 
-Start with [Installation](/getting-started/installation) to add the library
+Start with [Installation](./3.getting-started/1.installation.md) to add the library
 from crates.io or build the developer CLI. You can also
-[run the demo](/getting-started/first-run) from a checkout.
+[run the demo](./3.getting-started/2.first-run.md) from a checkout.
 
 <span id="sections"></span>
 
@@ -25,7 +25,7 @@ from crates.io or build the developer CLI. You can also
 
 ## Concepts
 
-The [core feature matrix](/concepts/feature-matrix) shows what the framework
+The [core feature matrix](./1.concepts/4.feature-matrix.md) shows what the framework
 provides and how gitignore-sync, bumpthis and forgemap use it.
 
 ::page-cards{path="/concepts"}
