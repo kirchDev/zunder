@@ -27,7 +27,7 @@ fn require(ok: bool) -> io::Result<()> {
 pub fn installation(path: &Path) -> io::Result<PathBuf> {
     let dir = path.canonicalize()?;
     for (depth, entry) in dir.ancestors().enumerate() {
-        os::directory(entry, depth == 0)?;
+        directory(entry, depth == 0)?;
     }
     Ok(dir)
 }
@@ -64,4 +64,22 @@ pub(crate) fn wide(path: &Path) -> io::Result<Vec<u16>> {
     }
     name.push(0);
     Ok(name)
+}
+
+/// Check one physical component. Call with `leaf = true` for the directory
+/// receiving new files, then false for each ancestor. This exposes the
+/// offending component for tools that give path-specific repair instructions.
+pub fn directory(path: &Path, leaf: bool) -> io::Result<()> {
+    os::directory(path, leaf)
+}
+
+/// Other users can change an open file. Unix tests the write bits, independently
+/// of ownership. Windows also checks the owner and the full access list.
+pub fn file_exposed(file: &File) -> io::Result<bool> {
+    os::file_exposed(file)
+}
+
+/// Test write access to this directory and the rights inherited by new files.
+pub fn dir_exposed(path: &Path) -> io::Result<bool> {
+    os::dir_exposed(path)
 }

@@ -171,7 +171,9 @@ impl<C: Config> Loader<C> {
         self
     }
 
-    fn discover(&self, flag: Option<&Path>) -> Result<Option<(Source, PathBuf)>, Diagnostic> {
+    /// Identify the selected input without opening it. Editors and migration
+    /// previews must apply the same precedence as an ordinary load.
+    pub fn discover(&self, flag: Option<&Path>) -> Result<Option<(Source, PathBuf)>, Diagnostic> {
         if let Some(path) = flag {
             return Ok(Some((Source::Flag, self.cwd.join(path))));
         }
@@ -198,6 +200,30 @@ impl<C: Config> Loader<C> {
             return Ok(candidate::<C>(dir)?.map(|p| (Source::Xdg, p)));
         }
         Ok(None)
+    }
+
+    /// Check just this directory, including conflicting names and broken links.
+    /// This does not walk upwards or consult the environment.
+    pub fn find_in(dir: &Path) -> Result<Option<PathBuf>, Diagnostic> {
+        candidate::<C>(dir)
+    }
+
+    /// Validate and assess one already decoded snapshot. Callers that need
+    /// document order or an exact byte-for-byte backup can keep their source
+    /// bytes and avoid reopening a mutable path. Supply the origin returned by
+    /// discovery. The tool still determines trust for each value.
+    pub fn from_document(
+        document: &Json,
+        source: Source,
+        file: &Path,
+    ) -> Result<Loaded<C>, Diagnostic> {
+        let error = || invalid(Some(file));
+        if source == Source::Default {
+            return Err(error());
+        }
+        let value = C::deserialize(document).map_err(|_| error())?;
+        let raw = serde_value::to_value(document).map_err(|_| error())?;
+        assess(value, raw, source, Some(file), &[], false).map(|(loaded, _)| loaded)
     }
 
     pub fn load(&self, flag: Option<&Path>) -> Result<Loaded<C>, Diagnostic> {
@@ -275,6 +301,23 @@ impl<C: Config> Loader<C> {
     }
 }
 
+// Parser errors can contain the entire input, including credentials.
+fn invalid(file: Option<&Path>) -> Diagnostic {
+    let diag = Diagnostic::new(
+        "config.invalid",
+        "Invalid configuration",
+        "Check the file and its field types.",
+    );
+    match file {
+        Some(path) => diag.at(Location::File(path.display().to_string())),
+        None => Diagnostic::new(
+            "config.defaults",
+            "Invalid tool defaults",
+            "Specify a configuration file.",
+        ),
+    }
+}
+
 fn decode<C: Config>(
     text: &str,
     source: Source,
@@ -282,22 +325,7 @@ fn decode<C: Config>(
     parents: &[&[&str]],
     report: bool,
 ) -> Result<(Loaded<C>, bool), Diagnostic> {
-    // Parser errors can contain the entire input, including credentials.
-    let error = || {
-        let diag = Diagnostic::new(
-            "config.invalid",
-            "Invalid configuration",
-            "Check the file and its field types.",
-        );
-        match file {
-            Some(path) => diag.at(Location::File(path.display().to_string())),
-            None => Diagnostic::new(
-                "config.defaults",
-                "Invalid tool defaults",
-                "Specify a configuration file.",
-            ),
-        }
-    };
+    let error = || invalid(file);
     // Presence cannot be inferred by comparing the result with the defaults.
     // Resolve YAML scalars before asking Serde for a type. Otherwise the
     // YAML decoder can accept a boolean where the schema requires a string.
@@ -313,9 +341,21 @@ fn decode<C: Config>(
         (Some(path), Some("yaml" | "yml")) => return Err(unavailable(path)),
         _ => toml::from_str(text).map_err(|_| error())?,
     };
+    let value = raw.clone().deserialize_into().map_err(|_| error())?;
+    assess(value, raw, source, file, parents, report)
+}
+
+fn assess<C: Config>(
+    value: C,
+    raw: Value,
+    source: Source,
+    file: Option<&Path>,
+    parents: &[&[&str]],
+    report: bool,
+) -> Result<(Loaded<C>, bool), Diagnostic> {
+    let error = || invalid(file);
     let schema = schemars::schema_for!(C);
     let shape = Shape::new(schema.as_value(), [schema.as_value()]);
-    let value: C = raw.clone().deserialize_into().map_err(|_| error())?;
     if !value.valid() {
         return Err(error());
     }

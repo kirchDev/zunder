@@ -630,3 +630,101 @@ fn signed_tar_block_padding_cannot_hide_a_second_member() {
     joined.resize(10240, 0);
     assert!(matches!(fetch(&joined), Err(Error::Archive)));
 }
+
+#[test]
+fn mirror_assets_require_both_signatures_for_the_selected_release() {
+    let signer = keys();
+    let p = product();
+    let files = release(&signer, &["demo"]).0;
+    let key = minisign_verify::PublicKey::from_base64(&signer.pk.to_base64()).unwrap();
+    let verify = |tag: &str, archive_sig: &[u8], sums_sig: &[u8]| {
+        p.verify_release(
+            &tag.parse().unwrap(),
+            &key,
+            SignedRelease {
+                manifest: &files["SHA256SUMS"],
+                manifest_signature: sums_sig,
+                archive: &files[NAME],
+                archive_signature: archive_sig,
+            },
+        )
+    };
+    let sig = &files[&format!("{NAME}.sig")];
+    let sums = &files["SHA256SUMS.sig"];
+    assert_eq!(verify("2.0.0", sig, sums).unwrap().executable(), b"new");
+    assert!(matches!(
+        verify("1.0.0", sig, sums),
+        Err(ReleaseError::Signature(AssetError::OtherRelease(_)))
+    ));
+    assert!(matches!(
+        verify("2.0.0", b"", sums),
+        Err(ReleaseError::Signature(AssetError::Signature))
+    ));
+    assert!(matches!(
+        verify("2.0.0", sig, b""),
+        Err(ReleaseError::Signature(AssetError::Signature))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn an_explicit_selection_still_requires_the_installed_pair_and_product() {
+    let dir = tempfile::tempdir().unwrap();
+    let p = product();
+    let key = keys();
+    let install = installed(&p, &key, dir.path());
+    let public = key.pk.to_base64();
+    let fetch = || {
+        Client::new(&p, release(&key, &["demo"]))
+            .download(&"2.0.0".parse().unwrap(), &public)
+            .unwrap()
+    };
+    let other = Product::new("other/demo", "demo", "x86_64-unknown-linux-musl", "v").unwrap();
+    assert!(matches!(
+        other.apply_verified(&install, fetch(), false, || Ownership::Unmanaged),
+        Err(Error::InvalidIdentity)
+    ));
+    assert!(matches!(
+        p.apply_verified(&install, fetch(), false, || Ownership::Managed),
+        Err(Error::Ownership)
+    ));
+    assert_eq!(
+        p.recover(&install, || Ownership::Unmanaged).unwrap(),
+        Update::Current
+    );
+    assert_eq!(
+        p.apply_verified(&install, fetch(), false, || Ownership::Unmanaged)
+            .unwrap(),
+        Update::Updated
+    );
+    let next = Installation::new(
+        dir.path(),
+        BuildIdentity::release("2.0.0", Some("2.0.0")).unwrap(),
+        b"new",
+    )
+    .unwrap();
+    assert_eq!(
+        p.detect(&next, Ownership::Unmanaged).unwrap(),
+        Kind::Standalone
+    );
+    let downgrade = || {
+        let tar = archive(&["demo"], b"old");
+        let files = signed(&key, &tar, &format!("{}  {NAME}", hex(&tar)), "v1.0.0");
+        Client::new(&p, files)
+            .download(&"1.0.0".parse().unwrap(), &public)
+            .unwrap()
+    };
+    assert!(matches!(
+        p.apply_verified(&next, downgrade(), false, || Ownership::Unmanaged),
+        Err(Error::InvalidIdentity)
+    ));
+    assert_eq!(
+        p.apply_verified(&next, downgrade(), true, || Ownership::Unmanaged)
+            .unwrap(),
+        Update::Updated
+    );
+    assert_eq!(
+        p.detect(&install, Ownership::Unmanaged).unwrap(),
+        Kind::Standalone
+    );
+}

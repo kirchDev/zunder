@@ -700,3 +700,45 @@ fn report_distinguishes_declared_fields_from_flattened_entries() {
         assert!(!jobs.trust);
     }
 }
+
+#[test]
+fn editor_resolves_once_and_validates_the_same_snapshot_with_provenance() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("chosen.toml");
+    let loader = Loader::<Sample>::new(dir.path());
+    let (source, selected) = loader.discover(Some(&path)).unwrap().unwrap();
+    assert_eq!(source, Source::Flag);
+    assert_eq!(selected, path);
+    let snapshot = serde_json::json!({"server": {"port": 8192}});
+    fs::write(&path, "invalid").unwrap();
+    let loaded = Loader::<Sample>::from_document(&snapshot, source, &selected).unwrap();
+    assert_eq!(loaded.value.server.port, 8192);
+    let port = loaded.origin(&["server", "port"]).unwrap();
+    assert_eq!(port.source, source);
+    assert_eq!(port.file.as_ref(), Some(&path));
+    assert!(port.trust);
+    assert_eq!(
+        loaded.origin(&["server", "hosts", "0"]).unwrap().source,
+        Source::Default
+    );
+    for invalid in [
+        serde_json::json!({"server": {"port": 0}}),
+        serde_json::json!({"server": {"port": "PRIVATE_SENTINEL"}}),
+    ] {
+        let error = Loader::<Sample>::from_document(&invalid, source, &path)
+            .err()
+            .unwrap();
+        assert_eq!(error.code, "config.invalid");
+        assert!(!error.to_string().contains("PRIVATE_SENTINEL"));
+    }
+    assert!(Loader::<Sample>::from_document(&snapshot, Source::Default, &path).is_err());
+    assert_eq!(Loader::<Sample>::find_in(dir.path()).unwrap(), None);
+    let named = dir.path().join("sample.toml");
+    fs::write(&named, "").unwrap();
+    assert_eq!(Loader::<Sample>::find_in(dir.path()).unwrap(), Some(named));
+    fs::write(dir.path().join("sample.json"), "{}").unwrap();
+    assert_eq!(
+        Loader::<Sample>::find_in(dir.path()).unwrap_err().code,
+        "config.ambiguous"
+    );
+}

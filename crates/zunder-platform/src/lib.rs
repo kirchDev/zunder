@@ -87,4 +87,4 @@ pub fn pipe_byte(pipe: &mut impl PipeSource, deadline: Instant) -> io::Result<Op
 }
 
 mod child;
-pub use child::{OwnedChild, read_available};
+pub use child::{OwnedChild, collect, read_available};

@@ -36,6 +36,8 @@ mod completion;
 mod globals;
 mod info;
 mod scope;
+#[cfg(feature = "shell")]
+pub mod shell;
 pub use globals::Globals;
 pub use info::Info;
 pub use zunder_config as config;

@@ -87,7 +87,26 @@ pub fn read(root: &Path, path: &str) -> io::Result<Option<Image>> {
     Ok(Some(Image { text, mode }))
 }
 
-pub fn lock(file: File, shared: bool) -> io::Result<File> {
+/// Own a destination lock for exactly one read or write operation.
+#[derive(Debug)]
+#[must_use]
+pub struct DestinationLock(File);
+
+impl DestinationLock {
+    pub fn sync_all(&self) -> io::Result<()> {
+        self.0.sync_all()
+    }
+}
+
+impl Drop for DestinationLock {
+    fn drop(&mut self) {
+        // Closing the original alone can leave a lock held by a descriptor
+        // inherited between fork and exec on another thread.
+        let _ = self.0.unlock();
+    }
+}
+
+pub fn lock(file: File, shared: bool) -> io::Result<DestinationLock> {
     let result = if shared {
         file.try_lock_shared()
     } else {
@@ -99,12 +118,12 @@ pub fn lock(file: File, shared: bool) -> io::Result<File> {
         }
         TryLockError::Error(e) => e,
     })?;
-    Ok(file)
+    Ok(DestinationLock(file))
 }
 
 // A directory lock survives publication by rename. Until the directory exists,
 // contenders also check the writer's reservation beside the destination.
-pub fn existing(root: &Path, shared: bool) -> io::Result<File> {
+pub fn existing(root: &Path, shared: bool) -> io::Result<DestinationLock> {
     match File::open(root) {
         Ok(file) if file.metadata()?.is_dir() => lock(file, shared),
         Ok(_) => Err(Error::other("expected a project directory")),
@@ -112,13 +131,30 @@ pub fn existing(root: &Path, shared: bool) -> io::Result<File> {
             if let Some(name) = root.file_name().and_then(|n| n.to_str()) {
                 let reservation = root.with_file_name(format!(".{name}.zunder-new.lock"));
                 if let Ok(file) = File::open(reservation) {
-                    lock(file, true)?;
+                    drop(lock(file, true)?);
                 }
             }
             Err(e)
         }
         Err(e) => Err(e),
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_duplicate_descriptor_cannot_keep_a_finished_operation_locked() -> io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    for shared in [true, false] {
+        let file = File::open(dir.path())?;
+        // A concurrent fork can inherit the descriptor until exec.
+        let inherited = file.try_clone()?;
+        let guard = lock(file, shared)?;
+        assert!(existing(dir.path(), false).is_err());
+        drop(guard);
+        let _next = existing(dir.path(), false)?;
+        drop(inherited);
+    }
+    Ok(())
 }
 
 /// Unchanged desired bytes can be adopted even without a recorded baseline.
