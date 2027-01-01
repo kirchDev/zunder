@@ -1,7 +1,7 @@
 {
   "$schema": "https://www.schemastore.org/package.json",
   "name": "zunder",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Rust framework for building kirchDev command-line tools: CLI, output, config, MCP, self-update and packaging in one place.",
   "keywords": [
