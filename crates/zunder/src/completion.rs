@@ -1,11 +1,11 @@
 use crate::{App, Outcome};
-use clap::{Arg, Command, Subcommand};
+use clap::{Arg, Command};
 use clap_complete::{engine, env::Shells};
 use std::{env, ffi::OsString};
 
 const SHELLS: [&str; 4] = ["bash", "zsh", "fish", "powershell"];
 
-impl<C: Subcommand> App<'_, C> {
+impl<C> App<'_, C> {
     /// Enable script output and early dynamic completion for this application.
     pub fn completion(mut self) -> Self {
         self.completion = true;

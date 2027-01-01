@@ -1,9 +1,9 @@
-use crate::{Server, document, failure};
+use crate::{Session, document, failure};
 use serde_json::{Value, json};
 
 pub(crate) const BUDGET: usize = 48 * 1024;
 
-impl Server<'_> {
+impl Session<'_> {
     pub(crate) fn report(
         &self,
         code: Option<i32>,
@@ -13,14 +13,18 @@ impl Server<'_> {
         let Some(report) = code.and_then(|status| document::envelope(stdout, status)) else {
             let mut failed =
                 failure("Invalid or missing v1 result. The command may have had effects.");
-            failed["_meta"]["exitCode"] = json!(code);
+            if !self.compact {
+                failed["_meta"]["exitCode"] = json!(code);
+            }
             return failed;
         };
         let mut body = json!({
             "isError": matches!(code, Some(2 | 130)),
-            "_meta":{"exitCode":code},
             "content":[{"type":"text","text":"Result truncated (incomplete)."}]
         });
+        if !self.compact {
+            body["_meta"]["exitCode"] = json!(code);
+        }
         self.decorate(&mut body, modern);
         let document::Report::Complete(doc) = report else {
             return body;

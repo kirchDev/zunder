@@ -29,6 +29,7 @@ const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-mcp/Cargo.toml",
     "crates/zunder-mcp/src/document.rs",
     "crates/zunder-mcp/src/lib.rs",
+    "crates/zunder-mcp/src/metadata.rs",
     "crates/zunder-mcp/src/process.rs",
     "crates/zunder-mcp/src/result.rs",
     "crates/zunder-mcp/src/scheduler.rs",
