@@ -1,3 +1,9 @@
+# 0.3.0 (2026-12-31)
+
+## Features
+
+- support legacy JSON and shared asset verification for gitignore-sync ([33d3d0c](https://github.com/kirchdev/zunder/commit/33d3d0cccc128553a336d2839d5873e4524880b1))
+
 # 0.2.0 (2026-12-31)
 
 ## Features
