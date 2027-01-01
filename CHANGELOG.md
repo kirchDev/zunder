@@ -1,3 +1,9 @@
+# 0.4.0 (2027-01-01)
+
+## Features
+
+- preserve CLI dispatch and support structured MCP re-execution ([300ccc6](https://github.com/kirchdev/zunder/commit/300ccc677f828b3fb963c79cf06ac5e2136edb17))
+
 # 0.3.1 (2027-01-01)
 
 ## Bug fixes
