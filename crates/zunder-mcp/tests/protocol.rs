@@ -194,3 +194,99 @@ mod frame_conformance {
     cases!(integer_at_limit, 3, true);
     cases!(string_at_limit, "3", true);
 }
+
+#[test]
+fn rejects_ambiguous_or_misleading_json_registrations_before_reading_input() {
+    use zunder_mcp::{Effect, JsonTool};
+    let server = Server {
+        name: "sample",
+        version: "1",
+        tools: &[],
+    };
+    let tool = |name: &str, read: bool| JsonTool {
+        command: &["inspect"],
+        effect: Effect::Local,
+        definition: json!({"name":name,"inputSchema":{"type":"object"},"annotations":{"readOnlyHint":read}}),
+    };
+    for bad in [
+        tool("ok", true),
+        tool("", true),
+        tool("other", false),
+        tool("--flag other", true),
+    ] {
+        let session = server.session().json_tool(tool("ok", true)).json_tool(bad);
+        assert_eq!(
+            session.serve(&b""[..], io::sink()).unwrap_err().kind(),
+            io::ErrorKind::InvalidInput
+        );
+    }
+}
+
+#[test]
+fn strict_clients_negotiate_once_and_cannot_downgrade_invalid_modern_metadata() {
+    let server = Server {
+        name: "sample",
+        version: "1",
+        tools: &[],
+    };
+    let meta = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}});
+    let init = json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"tester","version":"1"}});
+    let args = [
+        ("initialize", init.clone(), 0),
+        ("initialize", init, -32600),
+        (
+            "tools/list",
+            json!({"_meta":{"io.modelcontextprotocol/logLevel":"bogus"}}),
+            -32602,
+        ),
+        (
+            "tools/list",
+            json!({"_meta":meta,"cursor":"unknown"}),
+            -32602,
+        ),
+        (
+            "tools/call",
+            json!({"_meta":meta,"name":"inspect","inputResponses":[]}),
+            -32602,
+        ),
+        (
+            "tools/list",
+            json!({"_meta":{"io.modelcontextprotocol/protocolVersion":"2029-01-01","io.modelcontextprotocol/clientCapabilities":{}}}),
+            -32022,
+        ),
+        ("server/discover", json!({"_meta":meta}), 0),
+        ("ping", json!({}), 0),
+    ];
+    let mut input = String::new();
+    for (id, (method, params, _)) in args.iter().enumerate() {
+        input.push_str(&format!(
+            "{}\n",
+            json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+        ));
+    }
+    let mut out = Vec::new();
+    server
+        .session()
+        .strict()
+        .instructions("Inspect local data")
+        .serve(input.as_bytes(), &mut out)
+        .unwrap();
+    let replies: Vec<Value> = String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), args.len());
+    for (id, (method, _, code)) in args.iter().enumerate() {
+        let reply = &replies[id];
+        assert_eq!(reply["id"], id);
+        if *code == 0 {
+            assert!(reply["result"].is_object(), "{reply}");
+            if *method != "ping" {
+                assert_eq!(reply["result"]["instructions"], "Inspect local data");
+            }
+        } else {
+            assert_eq!(reply["error"]["code"], *code, "{reply}");
+        }
+    }
+}

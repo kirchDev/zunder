@@ -22,7 +22,7 @@ fn dispatches_a_typed_command_and_renders_the_result() {
     assert!(err.is_empty());
 }
 
-fn capture<C: Subcommand>(app: App<C>, args: &[&str]) -> (ExitCode, String, String) {
+fn capture<C>(app: App<C>, args: &[&str]) -> (ExitCode, String, String) {
     let (mut out, mut err) = (Vec::new(), Vec::new());
     let status = app.run_from(args, &mut out, &mut err);
     (
@@ -328,6 +328,67 @@ fn bare_invocation_is_explicit_and_never_guesses_a_command() {
     );
     rejected(bumpthis(), &["bumpthis", "read"], "PATH");
     rejected(bumpthis(), &["bumpthis", "--verbose"], "command");
+}
+
+#[test]
+fn bare_handler_can_opt_into_validated_output_options() {
+    let app = || {
+        App::new("demo", "1", |_: Tool, _| Outcome::Success("command".into()))
+            .bare_with_globals(|globals| Outcome::Success(globals.format.clone()))
+    };
+    assert_eq!(capture(app(), &["demo", "--json"]).1, "json");
+    assert_eq!(capture(app(), &["demo"]).1, "human");
+    assert_eq!(capture(app(), &["demo", "check", "--json"]).1, "command");
+    assert!(app().check_args(&["demo".into(), "--json".into()]).is_ok());
+    rejected(app(), &["demo", "--quiet", "--verbose"], "quiet");
+    rejected(app(), &["demo", "read"], "PATH");
+}
+
+#[test]
+fn clap_exits_can_preserve_a_consumers_diagnostics() {
+    let app = || {
+        no_dispatch()
+            .about("Read the release history")
+            .on_parse_error(|error| {
+                if error.use_stderr() {
+                    Outcome::Error(format!("domain: {:?}", error.kind()))
+                } else {
+                    Outcome::Success(error.to_string())
+                }
+            })
+    };
+    assert!(
+        capture(app(), &["demo", "--help"])
+            .1
+            .contains("Read the release history")
+    );
+    let (status, out, err) = capture(app(), &["demo", "missing"]);
+    assert_eq!(status, ExitCode::from(2));
+    assert!(out.is_empty());
+    assert_eq!(err, "domain: InvalidSubcommand");
+}
+
+#[test]
+fn builder_commands_use_the_same_global_policy_and_single_dispatch() {
+    use clap::{Arg, Command};
+    let cli = Command::new("demo")
+        .version("1")
+        .subcommand(Command::new("inspect").arg(Arg::new("path").required(true)));
+    let app = App::from_command(cli, |matches, globals| {
+        let ("inspect", sub) = matches.subcommand().unwrap() else {
+            panic!()
+        };
+        assert_eq!(sub.get_one::<String>("path").unwrap(), "repo");
+        assert!(globals.no_input);
+        Outcome::Success(globals.format.clone())
+    });
+    assert_eq!(
+        capture(app, &["demo", "--json", "inspect", "repo", "--no-input"]).1,
+        "json"
+    );
+    let duplicate = Command::new("demo").arg(Arg::new("custom").long("json"));
+    let app = App::from_command(duplicate, |_, _| unreachable!());
+    assert!(app.command().unwrap_err().contains("duplicate flag"));
 }
 
 #[cfg(unix)]

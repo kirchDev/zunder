@@ -29,6 +29,7 @@ const FILES: &[(&str, &str)] = snapshot!(
     "crates/zunder-mcp/Cargo.toml",
     "crates/zunder-mcp/src/document.rs",
     "crates/zunder-mcp/src/lib.rs",
+    "crates/zunder-mcp/src/metadata.rs",
     "crates/zunder-mcp/src/process.rs",
     "crates/zunder-mcp/src/result.rs",
     "crates/zunder-mcp/src/scheduler.rs",
@@ -129,7 +130,7 @@ pub fn materialize(root: &Path, name: &str, key: Option<&str>) -> io::Result<()>
     Ok(())
 }
 
-pub const REVISION: &str = "33d3d0cccc128553a336d2839d5873e4524880b1";
+pub const REVISION: &str = "9c8c187cad4c3194abb69e09eb3ad5b33decc243";
 pub fn digest() -> String {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();

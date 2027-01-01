@@ -403,10 +403,10 @@ fn portable_baseline() {
     let state = path.join(".zunder/state.json");
     let bytes = fs::read_to_string(&state).unwrap();
     let meta: serde_json::Value = serde_json::from_str(&bytes).unwrap();
-    assert_eq!(meta["revision"], "33d3d0cccc128553a336d2839d5873e4524880b1");
+    assert_eq!(meta["revision"], "9c8c187cad4c3194abb69e09eb3ad5b33decc243");
     assert_eq!(
         meta["scaffold"],
-        "4d8f4edf78c1e76067befd860f87620383e4dcaa5a3d75a0b65aac81bfa7251d"
+        "5de05d29812e6e246b10752a972beae73955df294dc6d5cb90a9bf6bab95889f"
     );
     assert_eq!(meta["generator"], env!("CARGO_PKG_VERSION"));
     let clone = tmp.path().join("elsewhere");
@@ -1264,11 +1264,10 @@ fn refresh_and_read_only_checks_follow_a_flag_rename() {
     ] {
         fs::write(&skill, broken).unwrap();
         let before = snapshot(&root);
+        let error = refresh(&root, &current()).unwrap_err();
         assert!(
-            refresh(&root, &current())
-                .unwrap_err()
-                .to_string()
-                .contains("skills/demo/SKILL.md")
+            error.to_string().contains("skills/demo/SKILL.md"),
+            "{error}"
         );
         assert_eq!(before, snapshot(&root));
     }

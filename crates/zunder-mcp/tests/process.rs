@@ -9,7 +9,7 @@ use std::{
     time::{Duration, Instant},
 };
 use zunder::{App, Outcome};
-use zunder_mcp::{Effect, Kind, Param, Server, Tool};
+use zunder_mcp::{Effect, JsonTool, Kind, Param, Server, Tool};
 use zunder_output::{Json, Output, with_output};
 use zunder_term::{CheckedWriter, Reporter, Stream};
 
@@ -78,6 +78,12 @@ enum Cli {
         end: Option<String>,
     },
     Private,
+    Proposal {
+        #[arg(long)]
+        mcp_tool: String,
+        #[arg(long)]
+        mcp_input: String,
+    },
 }
 
 fn child() -> ExitCode {
@@ -101,6 +107,24 @@ fn wait_for_release(input: &str) {
 }
 
 fn handle(cmd: Cli, globals: &zunder::Globals) -> Outcome {
+    if let Cli::Proposal {
+        mcp_tool,
+        mcp_input,
+    } = cmd
+    {
+        assert_eq!(mcp_tool, "impact");
+        assert!(globals.no_input);
+        assert_eq!(globals.format, "json");
+        assert_eq!(globals.schema, Some(zunder_output::Schema::V1));
+        assert_eq!(io::stdin().read(&mut [0]).unwrap(), 0);
+        let data: Value = serde_json::from_str(&mcp_input).unwrap();
+        return Outcome::Success(
+            json!({
+                "schemaVersion":1, "command":"impact", "ok":true, "data":data
+            })
+            .to_string(),
+        );
+    }
     if let Cli::Range { start, end } = cmd {
         let data = json!({"start": start, "end": end});
         return Outcome::Success(
@@ -368,6 +392,51 @@ impl Drop for Client {
             ));
         }
     }
+}
+
+fn proposal_definition() -> Value {
+    json!({
+        "name":"impact", "description":"Inspect a proposed change",
+        "annotations":{"readOnlyHint":true},
+        "inputSchema":{"type":"object","additionalProperties":false,
+          "properties":{"paths":{"type":"array","items":{"type":"string"}},
+                        "message":{"type":"string"}},"required":["message"]}
+    })
+}
+
+fn json_adapter() {
+    let mut c = Client::start("json-server");
+    let meta = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                      "io.modelcontextprotocol/clientCapabilities":{}});
+    let invalid = c.request("initialize", json!({"protocolVersion":"2025-11-25"}));
+    assert_eq!(invalid["error"]["code"], -32602);
+    let discovered = c.request("server/discover", json!({"_meta": meta}));
+    let info = &discovered["result"];
+    assert_eq!(
+        info["supportedVersions"],
+        json!(["2026-07-28", "2025-11-25", "2025-06-18"])
+    );
+    assert_eq!(info["cacheScope"], "private");
+    assert_eq!(info["ttlMs"], 0);
+    assert_eq!(
+        info["_meta"]["io.modelcontextprotocol/serverInfo"],
+        json!({"name":"sample","version":"1"})
+    );
+    let list = c.request("tools/list", json!({"_meta":meta}));
+    assert_eq!(list["result"]["tools"], json!([proposal_definition()]));
+    let values =
+        json!({"paths":["repo name","--help","./a\u{0}b"],"message":"first\n--format human"});
+    let call = c.request(
+        "tools/call",
+        json!({"name":"impact","arguments":values,"_meta":meta}),
+    );
+    assert_eq!(
+        call["result"]["structuredContent"]["data"], values,
+        "{call}"
+    );
+    assert_eq!(call["result"]["_meta"], info["_meta"]);
+    assert_eq!(c.request("ping", json!({}))["result"], json!({}));
+    assert_eq!(c.starts(), 1);
 }
 
 fn adapters() {
@@ -987,6 +1056,25 @@ fn main() -> ExitCode {
             }
             ExitCode::SUCCESS
         }
+        Some("json-server") => {
+            Server {
+                name: "sample",
+                version: "1",
+                tools: &[],
+            }
+            .session()
+            .strict()
+            .private_catalog()
+            .compact_metadata()
+            .json_tool(JsonTool {
+                command: &["proposal"],
+                definition: proposal_definition(),
+                effect: Effect::Local,
+            })
+            .serve(io::stdin().lock(), io::stdout())
+            .unwrap();
+            ExitCode::SUCCESS
+        }
         Some("serve") => {
             Server {
                 name: "sample",
@@ -997,7 +1085,7 @@ fn main() -> ExitCode {
             .unwrap();
             ExitCode::SUCCESS
         }
-        Some("inspect" | "range" | "private") => child(),
+        Some("inspect" | "range" | "private" | "proposal") => child(),
         _ => {
             nested_cancellation(false);
             nested_cancellation(true);
@@ -1012,6 +1100,7 @@ fn main() -> ExitCode {
                 ping_before_cancellation(stalled_tool, true);
             }
             broken_ping_output();
+            json_adapter();
             adapters();
             outcomes();
             numeric_round_trip();

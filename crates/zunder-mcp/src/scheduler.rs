@@ -1,4 +1,4 @@
-use crate::{Effect, MAX_LINE, Server, error, failure, process::Process};
+use crate::{Effect, MAX_LINE, Session, error, failure, process::Process};
 use serde_json::Value;
 use std::{
     collections::VecDeque,
@@ -62,7 +62,7 @@ pub(crate) struct Scheduler<W> {
 }
 
 impl<W: Write + Send> Scheduler<W> {
-    pub fn run(server: &Server, input: impl BufRead, output: W) -> io::Result<()> {
+    pub fn run(server: &Session, input: impl BufRead, output: W) -> io::Result<()> {
         let scheduler = Self {
             state: Mutex::new(State {
                 waiting: VecDeque::new(),
@@ -154,7 +154,7 @@ impl<W: Write + Send> Scheduler<W> {
         self.state.lock().unwrap().cancel(Some(id));
     }
 
-    pub fn submit(&self, server: &Server, call: Call) -> Option<Value> {
+    pub fn submit(&self, server: &Session, call: Call) -> Option<Value> {
         let mut state = self.state.lock().unwrap();
         let id = &call.id;
         if state.waiting.iter().any(|c| c.id == *id) || state.running.iter().any(|c| c.id == *id) {
@@ -168,7 +168,7 @@ impl<W: Write + Send> Scheduler<W> {
         None
     }
 
-    fn work(&self, server: &Server, changes: bool) {
+    fn work(&self, server: &Session, changes: bool) {
         let mut state = self.state.lock().unwrap();
         while !state.closed {
             let Some(index) = state
