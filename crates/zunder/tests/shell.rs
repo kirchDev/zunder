@@ -1,4 +1,4 @@
-#![cfg(feature = "completion")]
+#![cfg(feature = "shell")]
 
 use std::fs;
 use zunder::shell::{Integration, Shell};

@@ -36,7 +36,7 @@ mod completion;
 mod globals;
 mod info;
 mod scope;
-#[cfg(feature = "completion")]
+#[cfg(feature = "shell")]
 pub mod shell;
 pub use globals::Globals;
 pub use info::Info;

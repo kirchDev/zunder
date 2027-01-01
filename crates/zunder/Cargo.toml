@@ -26,7 +26,8 @@ zunder-term = { version = "0.1.0", path = "../zunder-term" }
 zunder-update = { version = "0.1.2", path = "../zunder-update", optional = true }
 
 [features]
-completion = ["dep:clap_complete", "dep:tempfile"]
+completion = ["dep:clap_complete"]
+shell = ["completion", "dep:tempfile"]
 update = ["dep:zunder-update"]
 process = ["dep:zunder-process"]
 https-hooks = ["process", "update", "zunder-process/https"]
