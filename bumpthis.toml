@@ -7,3 +7,9 @@ changelog-commit-links = true
 # A release is public as soon as its tag exists. No moving v<major> tag.
 draft = false
 major-tag = false
+
+# Keep the developer CLI in step with repository tags. Runtime crates have independent versions.
+version-files = [
+  { path = "crates/zunder-cli/Cargo.toml", updater = "toml", key = "$.package.version" },
+  { path = "Cargo.lock", updater = "toml", key = "$.package[?@.name == 'zunder-cli'].version" }
+]
