@@ -33,6 +33,7 @@ struct Running {
     id: Value,
     token: Option<Value>,
     cancelled: Arc<AtomicBool>,
+    delivering: bool,
 }
 
 struct Frame {
@@ -41,6 +42,7 @@ struct Frame {
     finished: bool,
 }
 
+#[derive(Default)]
 struct State {
     waiting: VecDeque<Call>,
     running: Vec<Running>,
@@ -51,6 +53,10 @@ struct State {
 }
 
 impl State {
+    fn active(&self) -> impl Iterator<Item = &Running> {
+        self.running.iter().filter(|call| !call.delivering)
+    }
+
     fn cancel(&mut self, id: Option<&Value>) {
         self.waiting.retain(|call| {
             let remove = id.is_none_or(|id| *id == call.id);
@@ -59,7 +65,7 @@ impl State {
             }
             !remove
         });
-        for call in &self.running {
+        for call in self.active() {
             if id.is_none_or(|id| *id == call.id) {
                 call.cancelled.store(true, Ordering::Relaxed);
             }
@@ -73,7 +79,7 @@ impl State {
             .waiting
             .iter()
             .map(|c| (&c.id, &c.token, &c.cancelled))
-            .chain(self.running.iter().map(|c| (&c.id, &c.token, &c.cancelled)));
+            .chain(self.active().map(|c| (&c.id, &c.token, &c.cancelled)));
         for (used, progress, cancelled) in active {
             if used == id {
                 return Some(error(Some(id), -32600, "This id is in use"));
@@ -129,14 +135,7 @@ pub(crate) struct Scheduler<W> {
 impl<W: Write + Send> Scheduler<W> {
     pub fn run(server: &Session, input: impl BufRead, output: W) -> io::Result<()> {
         let scheduler = Self {
-            state: Mutex::new(State {
-                waiting: VecDeque::new(),
-                running: Vec::new(),
-                replies: VecDeque::new(),
-                queued_bytes: 0,
-                closed: false,
-                write_error: None,
-            }),
+            state: Mutex::default(),
             output: Mutex::new(output),
             ready: Condvar::new(),
         };
@@ -184,9 +183,9 @@ impl<W: Write + Send> Scheduler<W> {
             if let Some(message) = state.replies.pop_front() {
                 state.queued_bytes -= message.bytes.len();
                 drop(state);
-                self.write_reply(message.bytes, message.cancelled.as_deref());
+                self.write_reply(&message);
                 state = self.state.lock().unwrap();
-                // Keep IDs and tokens reserved through the last queued frame.
+                // The worker stays occupied until the frame has drained.
                 if message.finished
                     && let Some(flag) = message.cancelled
                 {
@@ -201,16 +200,40 @@ impl<W: Write + Send> Scheduler<W> {
         }
     }
 
-    fn write_reply(&self, bytes: Vec<u8>, cancelled: Option<&AtomicBool>) {
+    fn write_reply(&self, message: &Frame) {
         // EOF cancels calls but still drains immediate replies. Once a frame
         // starts, finish it even if cancellation arrives during the write.
         let mut output = self.output.lock().unwrap();
         if self.state.lock().unwrap().write_error.is_some()
-            || cancelled.is_some_and(|flag| flag.load(Ordering::Relaxed))
+            || message
+                .cancelled
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed))
         {
             return;
         }
-        if let Err(err) = output.write_all(&bytes).and_then(|()| output.flush()) {
+        let mut write = || {
+            // Reserve IDs and tokens while the body can still block. Commit
+            // the final frame just before its newline makes it visible. The
+            // client may reuse either key before the following flush returns.
+            let (body, lf) = message.bytes.split_at(message.bytes.len() - 1);
+            output.write_all(body)?;
+            if message.finished
+                && let Some(flag) = &message.cancelled
+            {
+                let mut state = self.state.lock().unwrap();
+                if let Some(call) = state
+                    .running
+                    .iter_mut()
+                    .find(|c| Arc::ptr_eq(&c.cancelled, flag))
+                {
+                    call.delivering = true;
+                }
+            }
+            output.write_all(lf)?;
+            output.flush()
+        };
+        if let Err(err) = write() {
             let mut state = self.state.lock().unwrap();
             state.write_error = Some(err);
             state.cancel(None);
@@ -228,7 +251,7 @@ impl<W: Write + Send> Scheduler<W> {
         if let Some(error) = state.conflict(id, call.token.as_ref()) {
             return Some(error);
         }
-        if state.closed || state.waiting.len() + state.running.len() >= MAX_CALLS {
+        if state.closed || state.waiting.len() + state.active().count() >= MAX_CALLS {
             let reason = if server.compatible {
                 "Too many calls at once. Wait for the others to finish"
             } else {
@@ -266,6 +289,7 @@ impl<W: Write + Send> Scheduler<W> {
                 id: call.id.clone(),
                 token: call.token.clone(),
                 cancelled: cancelled.clone(),
+                delivering: false,
             });
             drop(state);
             let result = child.and_then(|child| {
@@ -311,4 +335,64 @@ impl<W: Write + Send> Scheduler<W> {
             }
         }
     }
+}
+
+#[test]
+fn a_visible_reply_frees_its_id_and_token_even_while_flush_blocks() {
+    use std::{sync::mpsc, time::Duration};
+
+    struct Pipe(mpsc::Sender<()>, mpsc::Receiver<()>);
+    impl Write for Pipe {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if data.ends_with(b"\n") {
+                self.0.send(()).unwrap();
+            }
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.1.recv_timeout(Duration::from_secs(10)).unwrap();
+            Ok(())
+        }
+    }
+
+    let (written, client) = mpsc::channel();
+    let (ack, resume) = mpsc::channel();
+    let scheduler = Scheduler {
+        state: Mutex::default(),
+        output: Mutex::new(Pipe(written, resume)),
+        ready: Condvar::new(),
+    };
+    let flag = Arc::new(AtomicBool::new(false));
+    let mut state = scheduler.state.lock().unwrap();
+    state.running.push(Running {
+        id: json!(1),
+        token: Some(json!(0)),
+        cancelled: flag.clone(),
+        delivering: false,
+    });
+    state
+        .enqueue(Frame {
+            bytes: frame(json!({"jsonrpc":"2.0","id":1,"result":{}})),
+            cancelled: Some(flag.clone()),
+            finished: true,
+        })
+        .unwrap();
+    assert!(state.conflict(&json!(1), None).is_some());
+    assert!(state.conflict(&json!(2), Some(&json!(0))).is_some());
+    drop(state);
+    thread::scope(|scope| {
+        scope.spawn(|| scheduler.write_replies());
+        client.recv_timeout(Duration::from_secs(10)).unwrap();
+        let mut state = scheduler.state.lock().unwrap();
+        let conflict = state.conflict(&json!(1), Some(&json!(0)));
+        state.cancel(Some(&json!(1)));
+        let occupied = state.running.len();
+        state.closed = true;
+        drop(state);
+        ack.send(()).unwrap();
+        assert_eq!(conflict, None);
+        assert!(!flag.load(Ordering::Relaxed));
+        assert_eq!(occupied, 1, "worker must still wait for delivery");
+    });
+    assert!(scheduler.state.lock().unwrap().running.is_empty());
 }
