@@ -1,3 +1,9 @@
+# 0.5.2 (2027-01-01)
+
+## Bug fixes
+
+- **deps:** bump js-yaml from 4.3.2 to 4.3.3 ([450bc10](https://github.com/kirchdev/zunder/commit/450bc100ae75460d1f896f392a98cb237774a05b))
+
 # 0.5.1 (2027-01-01)
 
 ## Bug fixes
