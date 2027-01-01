@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://json.schemastore.org/github-workflow.json
+
+name: CI zunder-mcp
+
+on:
+  pull_request:
+    branches: [dev]
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/workflows/ci-mcp.yml
+      - Cargo.lock
+      - Cargo.toml
+      - rust-toolchain.toml
+      - crates/zunder-mcp/**
+      - crates/zunder-platform/**
+      - crates/zunder-process/**
+
+permissions:
+  contents: read
+
+jobs:
+  mcp:
+    name: zunder-mcp
+    uses: kirchDev/workflows/.github/workflows/_ci-rust.yml@1d7a1746b99aa4e6c717d044f37ea98d3a8f6bfc # v0.18.0
+    with:
+      working-directory: crates/zunder-mcp
+      platforms: '["ubuntu-latest", "macos-latest", "windows-latest"]'
+      locked: true
+      cargo-deny: false

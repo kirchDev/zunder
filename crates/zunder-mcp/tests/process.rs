@@ -332,6 +332,7 @@ struct Client {
     server: Child,
     replies: Receiver<String>,
     next_request: u64,
+    killed: bool,
 }
 impl Client {
     fn new() -> Self {
@@ -359,6 +360,7 @@ impl Client {
             server,
             replies,
             next_request: 0,
+            killed: false,
         }
     }
     fn send(&mut self, request: Value) {
@@ -391,7 +393,7 @@ impl Drop for Client {
         }
         let status = self.server.wait().unwrap();
         if !thread::panicking() {
-            assert!(status.success());
+            assert_eq!(status.success(), !self.killed);
             assert_eq!(
                 self.server.stderr.take().unwrap().read(&mut [0]).unwrap(),
                 0
@@ -780,6 +782,41 @@ fn eof() {
     c.barrier("wait-remote.done");
     assert_eq!(c.starts(), 3);
     assert!(!c.dir.path().join("wait-local.done").exists());
+}
+
+// Abrupt termination skips the server's destructors. In particular, closing
+// the last Windows job handle must not interrupt an already running change.
+fn killed_server() {
+    let mut c = Client::scheduled();
+    c.call(json!(0), "remote", "wait-remote");
+    c.call(json!(1), "change", "wait-change");
+    c.barrier("wait-remote");
+    c.barrier("wait-change");
+    #[cfg(windows)]
+    {
+        c.call(json!(2), "inspect", "wait-local");
+        c.barrier("wait-local");
+    }
+    c.call(json!(3), "change", "queued");
+    c.request("ping", json!({}));
+    let started = 2 + usize::from(cfg!(windows));
+    assert_eq!(c.starts(), started);
+    c.server.kill().unwrap();
+    c.killed = true;
+    assert!(!c.server.wait().unwrap().success());
+    #[cfg(windows)]
+    wait_for_local_stop(&c);
+    // Neither surviving command may keep the server's output pipe open.
+    assert!(matches!(
+        c.replies.recv_timeout(Duration::from_secs(3)),
+        Err(mpsc::RecvTimeoutError::Disconnected)
+    ));
+    for name in ["wait-remote", "wait-change"] {
+        c.release(name);
+        c.barrier(&format!("{name}.done"));
+    }
+    assert!(!c.dir.path().join("wait-local.done").exists());
+    assert_eq!(c.starts(), started);
 }
 
 fn wait_for_local_stop(c: &Client) {
@@ -1214,6 +1251,7 @@ fn main() -> ExitCode {
             presentation_boundary();
             scheduling();
             eof();
+            killed_server();
             ExitCode::SUCCESS
         }
     }

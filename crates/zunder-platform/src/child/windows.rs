@@ -8,7 +8,7 @@ use std::{
     ptr::{null, null_mut},
 };
 use windows_sys::Win32::{
-    Foundation::INVALID_HANDLE_VALUE,
+    Foundation::{HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation},
     System::{
         Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
@@ -20,7 +20,7 @@ use windows_sys::Win32::{
         },
         Pipes::PeekNamedPipe,
         Threading::{
-            CREATE_SUSPENDED, GetProcessIdOfThread, OpenThread, ResumeThread,
+            CREATE_NO_WINDOW, CREATE_SUSPENDED, GetProcessIdOfThread, OpenThread, ResumeThread,
             THREAD_QUERY_LIMITED_INFORMATION, THREAD_SUSPEND_RESUME,
         },
     },
@@ -38,11 +38,30 @@ fn check(ok: i32) -> io::Result<()> {
 
 impl Job {
     pub(super) fn spawn(command: &mut Command) -> io::Result<(Child, Self)> {
-        Self::spawn_with(command, resume)
+        Self::spawn_with(command, 0, true, resume)
+    }
+
+    pub(super) fn spawn_hidden(
+        command: &mut Command,
+        end_with_parent: bool,
+    ) -> io::Result<(Child, Self)> {
+        // Redirecting a child's streams does not prevent inheritance of the
+        // original handles. A server may have no console or a closed stream.
+        for handle in [
+            io::stdin().as_raw_handle(),
+            io::stdout().as_raw_handle(),
+            io::stderr().as_raw_handle(),
+        ] {
+            // SAFETY: only changes the inheritance bit on borrowed handles.
+            unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) };
+        }
+        Self::spawn_with(command, CREATE_NO_WINDOW, end_with_parent, resume)
     }
 
     fn spawn_with(
         command: &mut Command,
+        flags: u32,
+        end_with_parent: bool,
         resume: impl FnOnce(u32) -> io::Result<()>,
     ) -> io::Result<(Child, Self)> {
         // SAFETY: unnamed job with default security and a single owning handle.
@@ -52,18 +71,20 @@ impl Job {
         }
         // SAFETY: CreateJobObjectW returned a fresh, non-null handle.
         let job = Self(unsafe { OwnedHandle::from_raw_handle(handle) });
-        let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-        limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        // SAFETY: the live job borrows a matching initialized limits structure.
-        check(unsafe {
-            SetInformationJobObject(
-                handle,
-                JobObjectExtendedLimitInformation,
-                (&raw const limits).cast(),
-                size_of_val(&limits) as u32,
-            )
-        })?;
-        let mut child = command.creation_flags(CREATE_SUSPENDED).spawn()?;
+        if end_with_parent {
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: the live job borrows a matching initialized limits structure.
+            check(unsafe {
+                SetInformationJobObject(
+                    handle,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const limits).cast(),
+                    size_of_val(&limits) as u32,
+                )
+            })?;
+        }
+        let mut child = command.creation_flags(CREATE_SUSPENDED | flags).spawn()?;
         // SAFETY: both handles remain owned and live. No user code has run yet.
         let setup = check(unsafe { AssignProcessToJobObject(handle, child.as_raw_handle()) })
             .and_then(|()| resume(child.id()));
@@ -141,11 +162,15 @@ pub(super) fn available(pipe: &PipeReader) -> io::Result<Option<usize>> {
 #[test]
 fn failed_job_setup_reaps_the_suspended_child_and_releases_the_pipe() {
     use std::{io::Read, process::Stdio};
-    let (mut reader, writer) = io::pipe().unwrap();
-    let mut command = Command::new(std::env::current_exe().unwrap());
-    command.stdout(Stdio::from(writer));
-    let failure = Job::spawn_with(&mut command, |_| Err(io::Error::other("resume failed")));
-    drop(command);
-    assert!(failure.is_err());
-    assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+    for end_with_parent in [true, false] {
+        let (mut reader, writer) = io::pipe().unwrap();
+        let mut command = Command::new(std::env::current_exe().unwrap());
+        command.stdout(Stdio::from(writer));
+        let failure = Job::spawn_with(&mut command, 0, end_with_parent, |_| {
+            Err(io::Error::other("resume failed"))
+        });
+        drop(command);
+        assert!(failure.is_err());
+        assert_eq!(reader.read(&mut [0]).unwrap(), 0);
+    }
 }
