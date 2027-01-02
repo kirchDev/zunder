@@ -1,3 +1,16 @@
+# 0.7.0 (2027-01-02)
+
+## Features
+
+- add upgrade-zunder for verified Rust CLI migrations ([68f19cc](https://github.com/kirchdev/zunder/commit/68f19cc63eaaab20867225b7140f5ef4ebc471f1))
+
+The default zunder facade now builds for `wasm32-unknown-unknown`. Embedded
+commands can use `App::run_from` without pulling in native pipe handling.
+
+**Migration** — Native tools need no changes. For an existing lockfile,
+run `cargo update -p zunder-term --precise 0.1.1` before building for
+WebAssembly. Supply arguments and output buffers from the host.
+
 # 0.6.0 (2027-01-01)
 
 The developer CLI now records the repository release in `.zunder/state.json`.
