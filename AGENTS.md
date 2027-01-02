@@ -6,7 +6,7 @@ zunder is the Rust framework kirchDev command-line tools are built on. The Node 
 
 | Command          | Note                                                                                                                       |
 | :--------------- | :------------------------------------------------------------------------------------------------------------------------- |
-| `pnpm check`     | **CI runs** `oxlint`, `oxfmt`, `tsc`, `check:policy`, `check:release`, `check:dependabot`, `check:scaffold` and `check:fixtures` on x86_64 Linux.  |
+| `pnpm check`     | **CI runs** `oxlint`, `oxfmt`, `tsc`, `check:policy`, `check:release`, `check:dependabot`, `check:wasm`, `check:scaffold` and `check:fixtures` on x86_64 Linux. Install the target with `rustup target add wasm32-unknown-unknown`. |
 | `pnpm check:fix` | Fixes lint and format. `pnpm format` only checks.                                                                          |
 
 ## Meta layer
