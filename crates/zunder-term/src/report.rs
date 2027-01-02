@@ -1,7 +1,9 @@
 use crate::{CheckedWriter, ColorChoice, ColorEnv, Palette, Role, Stream, sanitize};
 use std::ffi::OsStr;
 use std::io::{self, Write};
+#[cfg(any(unix, windows))]
 use std::time::{Duration, Instant};
+#[cfg(any(unix, windows))]
 use zunder_platform::{PipeSource, pipe_byte};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -37,6 +39,7 @@ pub struct Reporter<W> {
     level: Level,
     sensitive: Vec<String>,
     interactive: bool,
+    #[cfg(any(unix, windows))]
     pipe: bool,
     progress: bool,
     color: bool,
@@ -55,6 +58,7 @@ impl<W: Write> Reporter<W> {
                 && options.stdin_terminal
                 && !options.ci
                 && allow_input,
+            #[cfg(any(unix, windows))]
             pipe: !options.stdin_terminal && allow_input,
             progress: options.stderr_terminal && !options.ci && !options.quiet,
             palette: options.palette,
@@ -142,6 +146,7 @@ impl<W: Write> Reporter<W> {
 
     /// Only for bumpthis operations with existing typed pipe confirmation.
     /// Pass the exclusively held, unbuffered input before any other stdin reads.
+    #[cfg(any(unix, windows))]
     pub fn confirm_bumpthis_pipe(&mut self, input: &mut impl PipeSource) -> io::Result<bool> {
         if !self.pipe {
             return Ok(false);

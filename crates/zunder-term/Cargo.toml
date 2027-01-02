@@ -1,6 +1,6 @@
 [package]
 name = "zunder-term"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.100.1"
 license = "MIT"
@@ -8,5 +8,5 @@ description = "Terminal output and interruption handling for zunder command-line
 repository = "https://github.com/kirchDev/zunder"
 publish = ["crates-io"]
 
-[dependencies]
+[target.'cfg(any(unix, windows))'.dependencies]
 zunder-platform = { version = "0.1.0", path = "../zunder-platform" }
